@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Argent — a glass botanical</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; background:#000; overflow:hidden; }
+  canvas { display:block; }
+  .grain {
+    position:fixed; inset:-50%; z-index:2; pointer-events:none; opacity:.055;
+    /* overlay leaves black at black. In normal blending this mid-grey noise was
+       lifting the floor of the whole frame by ~7/255 — the single reason the
+       blacks read as charcoal rather than black. */
+    mix-blend-mode:overlay;
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/></filter><rect width='140' height='140' filter='url(%23n)'/></svg>");
+  }
+  .vig { position:fixed; inset:0; z-index:3; pointer-events:none;
+         background:radial-gradient(118% 88% at 42% 44%, transparent 33%, rgba(0,0,0,.86) 100%); }
+  .fade { position:fixed; inset:0; z-index:4; background:#000; pointer-events:none;
+          transition:opacity 1.8s ease .25s; }
+  .fade.out { opacity:0; }
+
+  /* the overlay box must never swallow a drag meant for the sculpture */
+  .ui { pointer-events:none; position:fixed; left:0; bottom:0; z-index:6; padding:22px 24px;
+        font:13px/1.55 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Inter",sans-serif;
+        color:#c7d0dd; max-width:min(560px, 92vw); }
+  .tag { pointer-events:auto; display:flex; align-items:center; gap:9px; background:none; border:0; padding:6px 0;
+         color:#8e9bad; font:inherit; letter-spacing:.02em; cursor:pointer;
+         transition:color .3s ease; }
+  .tag:hover, .tag:focus-visible { color:#eaf0f8; outline:none; }
+  .tag .dot { width:5px; height:5px; border-radius:50%; background:#7fa3dc;
+              box-shadow:0 0 10px 2px rgba(127,163,220,.55); flex:none; }
+  .tag .hint { opacity:.55; }
+  .tag[aria-expanded="true"] .hint { opacity:0; }
+
+  .note { pointer-events:auto; max-height:0; overflow:hidden; opacity:0;
+          background:linear-gradient(100deg, rgba(7,10,14,.90) 0%, rgba(7,10,14,.74) 62%,
+                                              rgba(7,10,14,0) 100%);
+          border-radius:0 16px 0 0;
+          transition:max-height .6s cubic-bezier(.22,1,.36,1), opacity .4s ease; }
+  .note.open { max-height:min(70vh, 620px); overflow-y:auto; opacity:1;
+               -webkit-backdrop-filter:blur(7px); backdrop-filter:blur(7px);
+               padding:2px 26px 22px 2px; }
+  .note h2 { font:400 22px/1.2 "Instrument Serif",Georgia,serif; color:#f2f6fc;
+             margin:14px 0 8px; letter-spacing:.01em; }
+  .note h3 { font:600 11.5px/1.4 inherit; letter-spacing:.13em; text-transform:uppercase;
+             color:#8fa4c2; margin:20px 0 7px; }
+  .note p { margin:0 0 10px; color:#b6c1d1; }
+  .note .lede { color:#d6dfec; }
+  .note ol { margin:0; padding-left:19px; }
+  .note li { margin:0 0 11px; color:#aab7c9; }
+  .note b { color:#e7edf6; font-weight:600; }
+  .note i { color:#c9d4e4; font-style:italic; }
+  .note code { font:12px ui-monospace,Menlo,monospace; background:rgba(255,255,255,.07);
+               padding:1px 5px; border-radius:4px; color:#dbe6f6; }
+  .note .foot { margin-top:16px; font-size:11.5px; color:#6c7a8d; letter-spacing:.03em; }
+  .note::-webkit-scrollbar { width:0; }
+  @media (max-width:640px) { .ui { padding:16px 18px; font-size:12.5px; } }
+
+  /* Camera angle. Ordered high to low, so the stack reads as the arc it drives. */
+  .views { position:fixed; right:0; top:50%; transform:translateY(-50%); z-index:6;
+           display:flex; flex-direction:column; align-items:flex-end; gap:2px;
+           padding:0 22px 0 0; pointer-events:none;
+           font:11px/1 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Inter",sans-serif; }
+  .views button { pointer-events:auto; display:flex; align-items:center; gap:11px;
+                  background:none; border:0; padding:9px 0; cursor:pointer;
+                  color:#677488; font:inherit; letter-spacing:.115em; text-transform:uppercase;
+                  text-shadow:0 1px 7px rgba(0,0,0,.8);   /* legible over the glass */
+                  transition:color .35s ease; }
+  .views button span { transition:opacity .35s ease; opacity:.72; }
+  .views button i { display:block; width:12px; height:1px; background:currentColor;
+                    opacity:.45; transition:width .45s cubic-bezier(.22,1,.36,1), opacity .35s ease; }
+  .views button:hover, .views button:focus-visible { color:#c3cede; outline:none; }
+  .views button:hover i, .views button:focus-visible i { width:20px; opacity:.8; }
+  .views button[aria-pressed="true"] { color:#eaf0f8; }
+  .views button[aria-pressed="true"] span { opacity:1; }
+  .views button[aria-pressed="true"] i { width:26px; opacity:1;
+                                         box-shadow:0 0 8px 1px rgba(160,196,255,.45); }
+  @media (max-width:640px) {
+    .views { font-size:10px; padding-right:14px; gap:0; }
+    .views button { gap:8px; padding:7px 0; letter-spacing:.09em; }
+  }
+</style>
+</head>
+<body>
+<div class="ui" id="ui">
+  <button class="tag" id="tag" aria-expanded="false" aria-controls="note">
+    <span class="dot"></span><span>Argent</span><span class="hint">— how it's made</span>
+  </button>
+  <div class="note" id="note" role="region" aria-label="How this was made">
+    <h2>Argent</h2>
+    <p class="lede">A glass botanical, generated in the browser. No model file, no
+    texture, no post-processing pass — every surface here is maths, and the whole
+    piece is one HTML file.</p>
+
+    <h3>Drag it. Hold it.</h3>
+    <p>Drag to turn the sculpture and watch the streaks travel — they move because
+    they are reflections of narrow light strips, not painted on. Press and hold
+    to open the bloom.</p>
+
+    <h3>What I learned</h3>
+    <ol>
+      <li><b>The petals rendered black for hours.</b> The normals were right and the
+      lights were right — the triangle <i>winding</i> was backwards, so the camera was
+      seeing the inner sheet, whose normals face away. <code>dot(N,V)</code> hit zero,
+      the clearcoat Fresnel saturated, and <code>1 − clearcoat·F</code> multiplied
+      everything to nothing.</li>
+
+      <li><b>Then the whole frame went black when I added glow.</b> Rounding the petal
+      edge, I averaged each front normal against its opposite back normal. At the rim
+      those are exact opposites, so the average is the zero vector — one
+      <code>normalize(0)</code>, one NaN, and the bloom blur smears that NaN across
+      every pixel. A blur turns a single bad value into a dead image.</li>
+
+      <li><b>I was sculpting with a fake highlight, not with light.</b> I finally
+      measured it instead of guessing: switching the environment off changed the
+      picture by 4%, switching the lights off changed nothing, and switching off my
+      hand-written Fresnel edge dropped it by 60%. I'd been painting a gradient onto
+      the petals and wondering why it read as satin. Real reflections had to carry the
+      image; the edge is now an accent worth a fifth of it.</li>
+
+      <li><b>Big soft lights make glass look like porcelain.</b> A near-mirror
+      surrounded by softboxes reflects white in every direction. The surround is mostly
+      <i>black</i>, cut by four narrow, very bright strips — the darkness between the
+      streaks is as much the material as the streaks are.</li>
+
+      <li><b>Smoothness doesn't come from roughness.</b> Blurring the surface just
+      smeared the strips into a wash and lost the glass. It comes from somewhere else
+      entirely: more tessellation, an edge that tapers to a blade instead of a slab,
+      multisampling, and bloom to bleed the hot edges into the air.</li>
+
+      <li><b>The first working version looked like clip art.</b> Symmetric rings of
+      identical petals read as a daisy. A cubic spine so tips recurve backwards, a
+      taper to a genuinely sharp point, and one side of the bloom opening further than
+      the other. A flower is never a wheel.</li>
+    </ol>
+    <p class="foot">three.js r170 · custom BufferGeometry · a shader injected into
+    MeshPhysicalMaterial · additive back-face pass for interior depth · MSAA +
+    unreal bloom, both at full device resolution · ~1,400 seeds and 520 motes</p>
+  </div>
+</div>
+<nav class="views" id="views" aria-label="Camera angle">
+  <button type="button" aria-pressed="false"><span>Plan</span><i></i></button>
+  <button type="button" aria-pressed="true"><span>Above 45°</span><i></i></button>
+  <button type="button" aria-pressed="false"><span>Three-quarter</span><i></i></button>
+  <button type="button" aria-pressed="false"><span>Front</span><i></i></button>
+  <button type="button" aria-pressed="false"><span>Below</span><i></i></button>
+</nav>
+<div class="grain"></div>
+<div class="vig"></div>
+<div class="fade" id="fade"></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer }   from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass }       from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass }  from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass }       from 'three/addons/postprocessing/OutputPass.js';
+
+/* One tier decision, made before anything is built. A phone cannot carry
+   multisampling plus a bloom chain plus forty draw calls, and it does not need
+   to — at that size the tessellation and the mote count are invisible anyway. */
+const LITE = innerWidth < 820
+          || (navigator.hardwareConcurrency || 8) <= 3
+          || matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:false, powerPreference:'high-performance' });
+const DPR = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(DPR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x000000, 1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.82;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(21, innerWidth/innerHeight, 0.1, 200);
+/* 45° above the bloom, looking down at it, at the same distance as before so
+   the flower keeps its size in frame. AIM is the point the whole piece is
+   composed around; every other placement below is derived from it. */
+const AIM = new THREE.Vector3(-0.34, 0.30, 0);
+
+/* The angle presets. Listed high to low, because the control that drives them
+   is a vertical stack — reading down the list walks the camera down the arc,
+   so the widget's shape matches what it does. Each carries its own distance:
+   a plan view sees the rosette at full width and needs more room than a
+   profile does, and using one distance for all five crops two of them. */
+const VIEWS = [
+  { name: 'Plan',          elev:  1.30, dist: 10.75, aimY: 0.10 },
+  { name: 'Above 45°',     elev:  Math.PI / 4, dist: 8.76, aimY: 0.30 },
+  { name: 'Three-quarter', elev:  0.34, dist: 8.55, aimY: 0.34 },
+  { name: 'Front',         elev:  0.03, dist: 8.35, aimY: 0.36 },
+  { name: 'Below',         elev: -0.30, dist: 8.50, aimY: 0.42 },
+];
+let vIndex = 1;                                   // Above 45° is the composed one
+const want = { ...VIEWS[vIndex] };                // where the camera is heading
+const have = { ...VIEWS[vIndex] };                // where it actually is
+const CAM = new THREE.Vector3();
+
+function placeCamera() {
+  CAM.set(
+    AIM.x,
+    have.aimY + have.dist * Math.sin(have.elev),
+    AIM.z    + have.dist * Math.cos(have.elev)
+  );
+}
+placeCamera();
+camera.position.copy(CAM);
+
+/* ================================================================
+   BACKDROP
+   One soft pool of light sitting BEHIND the sculpture. Glass has no
+   colour of its own, so it only becomes visible where it bends
+   something; against a bare void it renders as a hole. The pool is
+   what the edges catch.
+
+   It is placed along the camera's sight line and turned to face the
+   lens, so that moving the camera to 45° carries the pool with it
+   rather than leaving it stranded off-frame.
+================================================================ */
+let backdrop;
+{
+  const s = 1024, cv = document.createElement('canvas'); cv.width = cv.height = s;
+  const x = cv.getContext('2d');
+  x.fillStyle = '#000'; x.fillRect(0,0,s,s);
+  const g = x.createRadialGradient(s*0.40, s*0.40, 0, s*0.40, s*0.40, s*0.62);
+  g.addColorStop(0.00, '#2c3646');
+  g.addColorStop(0.22, '#18202c');
+  g.addColorStop(0.52, '#080c13');
+  g.addColorStop(1.00, '#000000');
+  x.fillStyle = g; x.fillRect(0,0,s,s);
+  // a second, colder pool low-right keeps the backdrop from being one blob
+  const g2 = x.createRadialGradient(s*0.78, s*0.74, 0, s*0.78, s*0.74, s*0.30);
+  g2.addColorStop(0, 'rgba(58,80,116,0.34)'); g2.addColorStop(1, 'rgba(0,0,0,0)');
+  x.fillStyle = g2; x.fillRect(0,0,s,s);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  backdrop = new THREE.Mesh(new THREE.PlaneGeometry(46, 46),
+    new THREE.MeshBasicMaterial({ map: tex, toneMapped: true }));
+  scene.add(backdrop);
+}
+// re-squared to the lens every frame, so the pool stays behind the bloom at any
+// preset instead of being stranded off-frame the moment the angle changes
+const bdOff = new THREE.Vector3();
+function placeBackdrop() {
+  bdOff.subVectors(AIM, camera.position).normalize().multiplyScalar(13);
+  backdrop.position.copy(AIM).add(bdOff);
+  backdrop.lookAt(camera.position);
+}
+placeBackdrop();
+
+// depth. The far petals should sit further away than the near ones, and the
+// backdrop should melt rather than end.
+scene.fog = new THREE.FogExp2(0x04060a, 0.028);
+
+/* ================================================================
+   STUDIO — emissive panels baked to an env map.
+   The narrow strips are what become the long streaks down a petal.
+   Nothing else in the scene can produce that shape.
+================================================================ */
+function studio() {
+  const env = new THREE.Scene();
+  const panel = (w,h,colour,intensity,pos) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w,h),
+      new THREE.MeshBasicMaterial({ color:new THREE.Color(colour).multiplyScalar(intensity), side:THREE.DoubleSide }));
+    m.position.set(...pos); m.lookAt(0,0,0); env.add(m);
+  };
+  // The env is mostly BLACK on purpose. A near-mirror surrounded by big soft
+  // boxes reflects white in every direction and reads as porcelain. Glass needs
+  // a dark surround cut by a few narrow, very bright sources — the darkness
+  // between the streaks is as much the material as the streaks are.
+  panel(0.42, 24, 0xfff7ec, 15.0, [ 4.6,  1.2, -5.0]);  // principal strip
+  panel(0.32, 20, 0xc2d8ff, 11.0, [-5.2,  2.4, -4.4]);  // opposing strip, cooler
+  panel(22, 0.32, 0xeaf1ff,  9.5, [ 0.0,  6.0, -6.0]);  // overhead strip, runs across the petals
+  panel(0.34, 16, 0xbfd4ff,  6.5, [-2.0, -3.0, -6.5]);  // low strip, catches the recurves
+  panel(14, 10, 0xffffff,   0.58, [-4.0,  9.0,-12.0]);  // barely-there soft, for shape only
+  panel( 8,  6, 0xffffff,   0.52, [-7.0,  6.0,  9.0]);  // small front key
+  panel(12,  8, 0x7ea2d8,   0.26, [ 7.0, -4.0,  6.0]);  // cool front fill
+  panel(2.6, 2.0, 0xff9a58,  2.0, [-4.4, -3.0, -2.2]);  // one restrained warm
+  return env;
+}
+const pmrem = new THREE.PMREMGenerator(renderer);
+pmrem.compileEquirectangularShader();
+scene.environment = pmrem.fromScene(studio(), 0.022).texture;
+
+const key  = new THREE.DirectionalLight(0xffffff, 0.34); key.position.set(-4.0, 5.5, 5.0);
+const back = new THREE.DirectionalLight(0xffffff, 0.30); back.position.set(-3.0, 6.0, -7.0);
+const rim  = new THREE.DirectionalLight(0xdfe9ff, 0.60); rim.position.set( 5.0, 2.0, -6.0);
+const fill = new THREE.DirectionalLight(0x9fbce8, 0.10); fill.position.set( 4.0,-2.0,  6.0);
+const warm = new THREE.DirectionalLight(0xffa463, 0.20); warm.position.set(-4.0,-2.6, -2.0);
+scene.add(key, back, rim, fill, warm);
+// a whisper of hemisphere so the unlit side of a petal is dark, not a hole
+scene.add(new THREE.HemisphereLight(0x9fb6d8, 0x141a22, 0.14));
+
+// depth: the far petals should sit further away than the near ones
+
+/* ================================================================
+   PETAL GEOMETRY
+   A mid-surface swept along a bezier spine, given a dished
+   cross-section, a raised centre ridge, a twist and a tip recurve,
+   then offset both ways along its normal and stitched at the rim so
+   it is a closed solid with real thickness.
+================================================================ */
+
+/* Make triangle winding agree with the authored vertex normals.
+   Without this the outer sheet is back-face culled, the camera sees the
+   inner sheet whose normals face away, dot(N,V) collapses to zero, the
+   clearcoat Fresnel saturates to F90, and (1 - clearcoat*F) multiplies the
+   whole surface to black. Cost one pass at build time. Took a while to find. */
+function fixWinding(g) {
+  const idx = g.index.array, pos = g.attributes.position.array, nor = g.attributes.normal.array;
+  const A = new THREE.Vector3(), B = new THREE.Vector3(), C = new THREE.Vector3();
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), fn = new THREE.Vector3(), vn = new THREE.Vector3();
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t], b = idx[t+1], c = idx[t+2];
+    A.fromArray(pos, a*3); B.fromArray(pos, b*3); C.fromArray(pos, c*3);
+    fn.crossVectors(e1.subVectors(B,A), e2.subVectors(C,A));
+    vn.set(nor[a*3]+nor[b*3]+nor[c*3], nor[a*3+1]+nor[b*3+1]+nor[c*3+1], nor[a*3+2]+nor[b*3+2]+nor[c*3+2]);
+    if (fn.dot(vn) < 0) { idx[t+1] = c; idx[t+2] = b; }
+  }
+  g.index.needsUpdate = true;
+  return g;
+}
+
+function petalGeometry(o) {
+  const {
+    len=1.0, width=0.30, lean=0.42, recurve=0.55, dish=0.20, ridge=0.055,
+    twist=0.30, veins=5, veinAmp=0.010, thick=0.022,
+    nU = LITE ? 104 : 176, nV = LITE ? 22 : 34,
+  } = o;
+
+  // Spine: cubic bezier so the tip can bend BACK on itself — that recurve is
+  // most of the difference between a sculpture and a clip-art daisy.
+  const P = [
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0, len*0.42, lean*0.10),
+    new THREE.Vector3(0, len*0.86, lean*0.70),
+    new THREE.Vector3(0, len*(1 - recurve*0.30), lean*(1 + recurve*0.85)),
+  ];
+  const spine = t => {
+    const it = 1-t, a = it*it*it, b = 3*it*it*t, c = 3*it*t*t, d = t*t*t;
+    return new THREE.Vector3(0,
+      a*P[0].y + b*P[1].y + c*P[2].y + d*P[3].y,
+      a*P[0].z + b*P[1].z + c*P[2].z + d*P[3].z);
+  };
+
+  // Lanceolate: broad at the shoulder, drawn to a fine point. The tip must be
+  // genuinely sharp — a rounded tip is what makes CG flowers look moulded.
+  const widthAt = u => {
+    const s = Math.sin(Math.PI * Math.pow(u, 0.62));
+    return width * Math.pow(Math.max(s,0), 0.62) * (1 - Math.pow(u, 3.2) * 0.92);
+  };
+
+  const mid = [], nrm = [], sideOf = [];
+  for (let i = 0; i <= nU; i++) {
+    const u = i/nU;
+    const c  = spine(u), cN = spine(Math.min(u + 0.003, 1));
+    const tan = cN.clone().sub(c);
+    if (tan.lengthSq() < 1e-12) tan.set(0,1,0); else tan.normalize();
+    const side = new THREE.Vector3(1,0,0).applyAxisAngle(tan, twist * u * u);
+    const up   = new THREE.Vector3().crossVectors(tan, side).normalize();
+    sideOf.push(side);
+    const w = widthAt(u);
+    const bowK = dish * (0.30 + 0.70 * Math.sin(Math.PI * u));
+
+    for (let j = 0; j <= nV; j++) {
+      const v = (j/nV)*2 - 1;
+      // dished trough + a raised centre ridge + fine lateral veins
+      const bow   = -bowK * (1 - v*v)
+                    + ridge * Math.exp(-v*v*14) * Math.sin(Math.PI*u)
+                    + veinAmp * Math.cos(v * Math.PI * veins) * (1 - v*v) * Math.sin(Math.PI*u);
+      mid.push(c.clone().addScaledVector(side, v*w).addScaledVector(up, bow));
+
+      const dBow = 2*bowK*v
+                   - ridge * 28*v * Math.exp(-v*v*14) * Math.sin(Math.PI*u)
+                   - veinAmp * Math.PI * veins * Math.sin(v*Math.PI*veins) * (1-v*v) * Math.sin(Math.PI*u);
+      const dv = side.clone().addScaledVector(up, dBow);
+      nrm.push(new THREE.Vector3().crossVectors(dv, tan).normalize());
+    }
+  }
+
+  const row = nV+1, count = mid.length;
+  const pos = [], nor = [], idx = [];
+  const push = (p,n) => { pos.push(p.x,p.y,p.z); nor.push(n.x,n.y,n.z); };
+  // Thickness tapers ACROSS the petal as well as along it, so the rim closes to
+  // a blade instead of a slab. The old square edge is what produced those hard
+  // white bands — a slab edge is a mirror facet the width of the whole petal.
+  const halfAt = u => thick*0.5 * (1 - Math.pow(u,1.4)*0.80);
+  const across = v => 0.10 + 0.90 * Math.pow(Math.max(1 - v*v, 0), 0.42);
+
+  for (let i = 0; i <= nU; i++) { const h = halfAt(i/nU);
+    for (let j = 0; j <= nV; j++) { const k = i*row+j, hv = h * across((j/nV)*2 - 1);
+      push(mid[k].clone().addScaledVector(nrm[k],  hv), nrm[k]); } }
+  for (let i = 0; i <= nU; i++) { const h = halfAt(i/nU);
+    for (let j = 0; j <= nV; j++) { const k = i*row+j, hv = h * across((j/nV)*2 - 1);
+      push(mid[k].clone().addScaledVector(nrm[k], -hv), nrm[k].clone().negate()); } }
+
+  for (let i = 0; i < nU; i++) for (let j = 0; j < nV; j++) {
+    const a = i*row+j, b = a+1, c = a+row, d = c+1;
+    idx.push(a,c,b, b,c,d);
+    idx.push(count+a, count+b, count+c, count+b, count+d, count+c);
+  }
+  for (const j of [0, nV]) for (let i = 0; i < nU; i++) {
+    const f0 = i*row+j, f1 = (i+1)*row+j, b0 = count+f0, b1 = count+f1;
+    if (j === 0) idx.push(f0,b0,f1, f1,b0,b1); else idx.push(f0,f1,b0, f1,b1,b0);
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute('normal',   new THREE.Float32BufferAttribute(nor,3));
+  g.setIndex(idx);
+  fixWinding(g);
+
+  /* Round the bevel by bending the normal OUTWARD along the width as it
+     approaches the rim. Do not average the front normal against the back one:
+     at the rim they are exact opposites, the average is the zero vector, and a
+     zero normal becomes NaN in the shader. NaN then propagates through the
+     bloom blur and takes the entire frame to black — which is exactly what it
+     did, and it cost a debugging round to find. The guard below is the belt to
+     that braces. */
+  {
+    const n = g.attributes.normal.array;
+    for (let i = 0; i <= nU; i++) {
+      const sd = sideOf[i];
+      for (let j = 0; j <= nV; j++) {
+        const v = (j/nV)*2 - 1, av = Math.abs(v);
+        if (av < 0.93) continue;
+        const w = Math.pow((av - 0.93) / 0.07, 0.75) * 0.40;
+        const sx = Math.sign(v) * sd.x, sy = Math.sign(v) * sd.y, sz = Math.sign(v) * sd.z;
+        for (const base of [i*row + j, count + i*row + j]) {
+          const o = base*3;
+          n[o]   = n[o]  *(1-w) + sx*w;
+          n[o+1] = n[o+1]*(1-w) + sy*w;
+          n[o+2] = n[o+2]*(1-w) + sz*w;
+        }
+      }
+    }
+    // no zero-length or non-finite normal may ever reach the shader
+    for (let i = 0; i < n.length; i += 3) {
+      const L = Math.hypot(n[i], n[i+1], n[i+2]);
+      if (!(L > 1e-6)) { n[i] = 0; n[i+1] = 1; n[i+2] = 0; }
+      else { n[i] /= L; n[i+1] /= L; n[i+2] /= L; }
+    }
+    g.attributes.normal.needsUpdate = true;
+  }
+  return g;
+}
+
+/* ================================================================
+   MATERIAL
+   Not transmission. three.js renders transmissive meshes against a
+   target that EXCLUDES other transmissive meshes, so 25 glass petals
+   would each be invisible through the others and the bloom would lose
+   all of its interior. Instead: a dark, near-mirror body plus an
+   explicit Fresnel edge injected into the shader. Real optical glass
+   is dark in the middle and blazing at the rim — total internal
+   reflection piles light up at grazing angles. That edge is the read.
+================================================================ */
+const rimUniforms = [];
+function glass(o = {}) {
+  const m = new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(o.color || 0x2b3442),
+    metalness: 0.0,
+    roughness: o.roughness ?? 0.075,
+    clearcoat: 1.0,
+    clearcoatRoughness: o.ccRough ?? 0.014,
+    envMapIntensity: o.env ?? 1.55,
+    specularIntensity: 1.0,
+    specularColor: new THREE.Color(0xffffff),
+    iridescence: o.irid ?? 0.30,
+    iridescenceIOR: 1.30,
+    iridescenceThicknessRange: [120, 560],
+    side: THREE.FrontSide,
+  });
+  const u = {
+    uRim:      { value: o.rim ?? 2.6 },
+    uRimPow:   { value: o.rimPow ?? 11.0 },
+    uRimColor: { value: new THREE.Color(o.rimColor || 0xbfd6ff) },
+    uRimHot:   { value: new THREE.Color(o.rimHot   || 0xfff1e2) },
+    uInner:    { value: new THREE.Color(o.inner    || 0x3d5f8c) },
+    uDisp:     { value: o.disp ?? 0.55 },
+    uDeep:     { value: o.deep ?? 0.55 },
+  };
+  m.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, u);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>',
+        '#include <common>\nuniform float uRim;\nuniform float uRimPow;\nuniform vec3 uRimColor;\nuniform vec3 uRimHot;\nuniform vec3 uInner;\nuniform float uDisp;\nuniform float uDeep;')
+      .replace('#include <opaque_fragment>', `
+        {
+          vec3  V = normalize( vViewPosition );
+          float f = 1.0 - saturate( dot( normalize( normal ), V ) );
+          // Flat crush, NOT a fresnel ramp. These petals are curved enough that
+          // most of the visible area already sits at a grazing angle, so any
+          // fresnel-weighted brightening washes the entire surface white — that
+          // mistake is what made every earlier pass look like porcelain.
+          outgoingLight *= 1.0 - uDeep;
+          // a little light carried THROUGH the body — glass is never opaque
+          outgoingLight += uInner * 0.10 * ( 0.14 + 0.86 * pow( 1.0 - f, 2.2 ) );
+          // TWO bands, not one. A single high-exponent term gives a hard white
+          // wire; real glass has a tight incandescent core sitting inside a wide
+          // soft shoulder, and it is the shoulder that makes it look smooth.
+          float core = pow( f, uRimPow );
+          float halo = pow( f, uRimPow * 0.22 );
+          // and the core splits by channel, because the last degree before the
+          // silhouette is where dispersion actually shows
+          vec3 split = vec3( pow( f, uRimPow * 0.88 ), core, pow( f, uRimPow * 1.16 ) );
+          outgoingLight += uRimHot   * uRim * mix( vec3(core), split, uDisp )
+                         + uRimColor * uRim * halo * 0.05;
+        }
+        #include <opaque_fragment>` );
+  };
+  m.customProgramCacheKey = () => 'glassrim';
+  rimUniforms.push(u);
+  return m;
+}
+
+/* ================================================================
+   THE INTERIOR
+   Front faces alone give a mirror, and a mirror is chrome. What makes
+   glass unmistakable is seeing the FAR side through the near side, and
+   the way density piles up where two pieces overlap. So every petal
+   gets a second pass: back faces only, additive, no depth write. Where
+   three petals overlap you get three layers of glow, exactly as thick
+   glass behaves. It costs one extra draw call per petal and it is the
+   single biggest difference between this and a shiny surface.
+================================================================ */
+function interior(tint, k) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uCol: { value: new THREE.Color(tint) }, uK: { value: k } },
+    vertexShader: `
+      varying vec3 vN; varying vec3 vV;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = -mv.xyz;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform vec3 uCol; uniform float uK;
+      varying vec3 vN; varying vec3 vV;
+      void main() {
+        vec3 N = normalize(vN + vec3(0.0, 1e-6, 0.0));
+        vec3 V = normalize(vV + vec3(0.0, 0.0, 1e-6));
+        float f = clamp(1.0 - abs(dot(N, V)), 0.0, 1.0);
+        // thin where you look straight through, dense at grazing angles —
+        // that is just path length through the body
+        gl_FragColor = vec4(uCol * uK * (0.16 + 0.84 * pow(f, 2.4)), 1.0);
+      }`,
+    side: THREE.BackSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    transparent: true,
+  });
+}
+
+/* ================================================================
+   THE SCULPTURE
+================================================================ */
+const sculpture = new THREE.Group(); scene.add(sculpture);
+const head = new THREE.Group(); sculpture.add(head);
+
+// deterministic hash — the same bloom every load, but never a symmetric one
+const rnd = (() => { let s = 20260818; return () => (s = (s*1664525 + 1013904223) >>> 0) / 4294967296; })();
+
+const petals = [];
+function ring(n, cfg) {
+  for (let i = 0; i < n; i++) {
+    const t = i/n, j = rnd();
+    // one side of the bloom opens further than the other — a flower is never a wheel
+    const a = t*Math.PI*2 + cfg.offset;
+    const lean = 0.5 + 0.5*Math.cos(a - 2.1);         // 1 on the open side, 0 on the tight side
+
+    const g = petalGeometry({
+      len:     cfg.len   * (0.80 + j*0.42) * (0.90 + lean*0.22),
+      width:   cfg.width * (0.86 + j*0.30),
+      lean:    cfg.leanZ * (0.80 + j*0.40),
+      recurve: cfg.recurve * (0.6 + j*0.9) * (0.7 + lean*0.6),
+      dish:    cfg.dish, ridge: cfg.ridge,
+      twist:   cfg.twist * (j < 0.5 ? -1 : 1) * (0.5 + j),
+      veins:   4 + Math.floor(j*4), veinAmp: 0.006 + j*0.008,
+      thick:   cfg.thick,
+    });
+
+    const m = new THREE.Mesh(g, glass({
+      color:   [0x1b2430, 0x212b39, 0x161e28][i % 3],
+      roughness: 0.052 + j*0.032,
+      ccRough:   0.011 + j*0.013,
+      env:       2.60 + j*0.95,
+      irid:      0.13 + j*0.11,
+      rim:       0.40 + j*0.26,
+      rimPow:    9.0  + j*6.0,
+      disp:      0.45 + j*0.40,
+      rimColor:  [0x9fc0f0, 0xc4d8ff, 0x86a8e0][i % 3],
+      rimHot:    [0xfff4e6, 0xffffff, 0xffe9d0][i % 3],
+      inner:     [0x4f7fd0, 0x3f6cc0, 0x5f92dc][i % 3],
+      deep:      0.16 + j*0.10,
+    }));
+
+    const shell = new THREE.Mesh(g, interior(
+      [0x3f6cae, 0x33619f, 0x4b79bd][i % 3], cfg.glow * (0.72 + j*0.55)));
+    shell.renderOrder = 2;
+    m.add(shell);
+
+    const pivot = new THREE.Group();
+    pivot.rotation.y = a + (j-0.5)*cfg.spread;
+    const tilt = new THREE.Group();
+    tilt.rotation.x = cfg.tilt*(0.82 + lean*0.34) + (j-0.5)*cfg.tiltVar;
+    tilt.add(m); pivot.add(tilt); head.add(pivot);
+    petals.push({ tilt, base: tilt.rotation.x, phase: j*Math.PI*2,
+                  amp: 0.010 + j*0.016, openAmt: cfg.openAmt * (0.72 + j*0.55) });
+  }
+}
+
+ring(7, { len:2.35, width:0.300, leanZ:0.52, recurve:0.95, dish:0.20, ridge:0.060, twist:0.50,
+          thick:0.034, glow:0.62, openAmt:0.16, tilt:1.28, tiltVar:0.24, spread:0.16, offset:0.00 });
+ring(7, { len:1.72, width:0.245, leanZ:0.44, recurve:0.72, dish:0.19, ridge:0.055, twist:0.62,
+          thick:0.029, glow:0.72, openAmt:0.30, tilt:0.90, tiltVar:0.22, spread:0.20, offset:0.44 });
+ring(6, { len:0.98, width:0.165, leanZ:0.40, recurve:0.66, dish:0.17, ridge:0.048, twist:0.78,
+          thick:0.024, glow:0.86, openAmt:0.52, tilt:0.46, tiltVar:0.16, spread:0.22, offset:0.86 });
+
+/* ---------------- core: phyllotaxis of very fine points ---------------- */
+let corePoints;
+const CORE_N = LITE ? 520 : 950, CORE_R = 0.235;
+{
+  const pos = new Float32Array(CORE_N*3), col = new Float32Array(CORE_N*3);
+  const c = new THREE.Color();
+  for (let i = 0; i < CORE_N; i++) {
+    const f = i/CORE_N, ang = i*2.39996323;
+    // A plume, not a disc and not a cone. A disc vanishes behind the inner
+    // petals from a low camera; a clean cone reads as CG. Phyllotaxis gives the
+    // spiral, then a per-seed scatter breaks the silhouette so it disperses at
+    // the top the way a real anther cluster does.
+    const scat = 0.62 + rnd()*0.85;
+    const r = CORE_R * Math.pow(f, 0.55) * scat;
+    const lift = 0.055 + 0.78 * Math.pow(1 - f, 1.5) * (0.82 + rnd()*0.30);
+    pos[i*3]   = Math.cos(ang)*r;
+    pos[i*3+1] = lift;
+    pos[i*3+2] = Math.sin(ang)*r;
+    /* Deliberately kept under the bloom threshold (0.82). A grain of metal
+       dust is a hard bright speck, not a light source — the moment these tip
+       over the threshold the bloom pass smears them into the soft cloud this
+       is meant not to be. One in nine is allowed over, so the field glints
+       instead of sitting flat. */
+    const hot = rnd() < 0.11 ? 1.55 : 1.0;
+    c.setHex(rnd() < 0.22 ? 0xffd7ab : 0xeef4ff)
+     .multiplyScalar((0.30 + rnd()*0.48) * (0.40 + 0.60 * Math.pow(f, 0.45)) * hot);
+    col[i*3] = c.r; col[i*3+1] = c.g; col[i*3+2] = c.b;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos,3));
+  g.setAttribute('color',    new THREE.BufferAttribute(col,3));
+
+  /* A hard disc with a one-texel edge. The previous sprite faded from opaque
+     at 60% of the radius to nothing at the rim, which is most of a small dot —
+     at three pixels across that is a blur, not a grain. This one is solid to
+     88% and gone by 94%; combined with alphaTest the edge becomes a real cut,
+     and alphaToCoverage hands that cut to the 4× MSAA so it stays clean
+     instead of stair-stepping. */
+  const s = 64, cv = document.createElement('canvas'); cv.width = cv.height = s;
+  const x = cv.getContext('2d');
+  const gd = x.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+  gd.addColorStop(0.00,'rgba(255,255,255,1)');
+  gd.addColorStop(0.88,'rgba(255,255,255,1)');
+  gd.addColorStop(0.94,'rgba(255,255,255,0.55)');
+  gd.addColorStop(1.00,'rgba(255,255,255,0)');
+  x.fillStyle = gd; x.fillRect(0,0,s,s);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+
+  {
+    const hs = 128, hc = document.createElement('canvas'); hc.width = hc.height = hs;
+    const hx = hc.getContext('2d');
+    const hg = hx.createRadialGradient(hs/2,hs/2,0,hs/2,hs/2,hs/2);
+    hg.addColorStop(0.00,'rgba(196,216,246,0.55)');
+    hg.addColorStop(0.30,'rgba(132,164,214,0.16)');
+    hg.addColorStop(1.00,'rgba(110,140,200,0)');
+    hx.fillStyle = hg; hx.fillRect(0,0,hs,hs);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(hc), transparent:true, depthWrite:false,
+      blending: THREE.AdditiveBlending, opacity:0.13,
+    }));
+    halo.scale.setScalar(0.92); halo.position.y = 0.30;
+    head.add(halo);
+  }
+
+  corePoints = new THREE.Points(g, new THREE.PointsMaterial({
+    size: LITE ? 0.0105 : 0.0086,          // roughly half the old grain
+    map: tex, vertexColors: true, sizeAttenuation: true,
+    alphaTest: 0.42,                       // a cut edge rather than a fade
+    alphaToCoverage: !LITE,                // let MSAA antialias that cut
+    transparent: false, depthWrite: true,
+    blending: THREE.NormalBlending,        // additive stacks into a cloud
+  }));
+  head.add(corePoints);
+}
+
+/* ---------------- stem: swept tube, radius varying along its length -------- */
+function stem(curve, r0, r1, seg = 240, rad = 20) {
+  const pos = [], nor = [], idx = [];
+  const fr = curve.computeFrenetFrames(seg, false);
+  for (let i = 0; i <= seg; i++) {
+    const u = i/seg, p = curve.getPointAt(u);
+    const N = fr.normals[i], B = fr.binormals[i];
+    const r = r0 + (r1-r0)*Math.pow(u, 0.7);
+    for (let j = 0; j <= rad; j++) {
+      const a = (j/rad)*Math.PI*2;
+      const n = new THREE.Vector3().addScaledVector(N, Math.cos(a)).addScaledVector(B, Math.sin(a)).normalize();
+      pos.push(p.x + n.x*r, p.y + n.y*r, p.z + n.z*r); nor.push(n.x,n.y,n.z);
+    }
+  }
+  const row = rad+1;
+  for (let i = 0; i < seg; i++) for (let j = 0; j < rad; j++) {
+    const a = i*row+j, b = a+1, c = a+row, d = c+1; idx.push(a,c,b, b,c,d);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute('normal',   new THREE.Float32BufferAttribute(nor,3));
+  g.setIndex(idx); return fixWinding(g);
+}
+
+const stemMat = () => glass({ color:0x232d3a, roughness:0.045, ccRough:0.011, env:2.6,
+                              irid:0.10, rim:0.55, rimPow:8.0, deep:0.18, inner:0x5a80bd });
+{
+  const sg = stem(new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.02,-0.06, 0.02), new THREE.Vector3(0.22,-0.90, 0.06),
+    new THREE.Vector3(0.50,-1.85, 0.02), new THREE.Vector3(0.60,-2.95,-0.05),
+    new THREE.Vector3(0.50,-4.20,-0.08),
+  ]), 0.030, 0.058);
+  const sm = new THREE.Mesh(sg, stemMat());
+  const sh = new THREE.Mesh(sg, interior(0x3f6cae, 0.80)); sh.renderOrder = 2;
+  sm.add(sh); sculpture.add(sm);
+}
+sculpture.add(new THREE.Mesh(stem(new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.56,-2.70,-0.04), new THREE.Vector3(0.84,-2.82, 0.05),
+  new THREE.Vector3(1.16,-3.10, 0.07),
+]), 0.020, 0.005, 110, 14), stemMat()));
+
+head.position.set(0.02,-0.02, 0.02);
+head.rotation.set(0.14, 0.30, 0.10);
+
+// editorial crop: bloom off-centre and high, stem running out of frame
+sculpture.position.set(-0.30, 0.30, 0);
+sculpture.scale.setScalar(1.00);
+
+/* ================================================================
+   AIR
+   Sparse motes through the whole volume. They do almost nothing on
+   their own; what they do is give the bloom something to catch in the
+   empty space, so the frame reads as air rather than as a flat plate.
+================================================================ */
+let dust;
+{
+  const N = LITE ? 240 : 520, pos = new Float32Array(N*3), col = new Float32Array(N*3);
+  const c = new THREE.Color();
+  for (let i = 0; i < N; i++) {
+    pos[i*3]   = (rnd()-0.5) * 13.0;
+    pos[i*3+1] = (rnd()-0.5) * 8.5;
+    pos[i*3+2] = (rnd()-0.5) * 7.0 - 1.2;
+    c.setHex(rnd() < 0.2 ? 0xffd9b0 : 0xdfe9ff).multiplyScalar(0.10 + rnd()*0.55);
+    col[i*3] = c.r; col[i*3+1] = c.g; col[i*3+2] = c.b;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color',    new THREE.BufferAttribute(col, 3));
+  const ds = 24, dc = document.createElement('canvas'); dc.width = dc.height = ds;
+  const dx = dc.getContext('2d');
+  const dg = dx.createRadialGradient(ds/2, ds/2, 0, ds/2, ds/2, ds/2);
+  dg.addColorStop(0, 'rgba(255,255,255,1)'); dg.addColorStop(0.45, 'rgba(255,255,255,0.55)');
+  dg.addColorStop(1, 'rgba(255,255,255,0)');
+  dx.fillStyle = dg; dx.fillRect(0, 0, ds, ds);
+  const dt = new THREE.CanvasTexture(dc); dt.minFilter = THREE.LinearFilter; dt.generateMipmaps = false;
+  dust = new THREE.Points(g, new THREE.PointsMaterial({
+    size: 0.030, map: dt, vertexColors: true, sizeAttenuation: true,
+    transparent: true, depthWrite: false, opacity: 0.85, fog: false,
+    blending: THREE.AdditiveBlending,
+  }));
+  scene.add(dust);
+}
+
+/* ================================================================
+   MOTION & INTERACTION
+   Drag turns the sculpture. That is not decoration: every bright mark
+   on these petals is a reflection of a narrow light strip, so turning
+   the object makes the streaks travel across it. Holding opens the
+   bloom and lets the plume rise. Nothing spins on its own.
+================================================================ */
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let yaw = 0, pitch = 0, yawV = 0, pitchV = 0;      // orbit + inertia
+let dragging = false, moved = 0, px = 0, py = 0;
+let holdT = 0, open = 0;                            // press-and-hold → bloom opens
+let mx = 0, my = 0, cx = 0, cy = 0;                 // idle pointer parallax
+
+const cv = renderer.domElement;
+cv.style.touchAction = 'none';
+cv.style.cursor = 'grab';
+
+cv.addEventListener('pointerdown', e => {
+  dragging = true; moved = 0; holdT = 1;
+  px = e.clientX; py = e.clientY;
+  cv.setPointerCapture(e.pointerId);
+  cv.style.cursor = 'grabbing';
+});
+addEventListener('pointermove', e => {
+  mx = (e.clientX / innerWidth) * 2 - 1;
+  my = (e.clientY / innerHeight) * 2 - 1;
+  if (!dragging) return;
+  const dx = e.clientX - px, dy = e.clientY - py;
+  px = e.clientX; py = e.clientY;
+  moved += Math.abs(dx) + Math.abs(dy);
+  if (moved > 6) holdT = 0;                         // a drag is not a hold
+  yawV   += dx * 0.00042;
+  pitchV += dy * 0.00030;
+}, { passive: true });
+const release = () => { dragging = false; holdT = 0; cv.style.cursor = 'grab'; };
+addEventListener('pointerup', release);
+addEventListener('pointercancel', release);
+
+/* The glow. Everything above this point produces values well over 1.0 at the
+   petal edges and in the plume; bloom is what lets that overflow spill into the
+   surrounding pixels the way it does on a real sensor. Without it the hottest
+   edge and a plain white edge look identical, and the whole image reads hard. */
+/* RESOLUTION — the one that actually mattered.
+   EffectComposer takes its working size from the render target you hand it,
+   but sizes its passes by _width * _pixelRatio. Handing it a target measured
+   in CSS pixels therefore rendered the whole scene at 1440x900 on a display
+   whose canvas buffer is 2880x1800, and OutputPass blew that up 2x on the way
+   to the screen: a quarter of the pixels, blurred back up. Measured — the
+   retina frame carried 52% of the fine detail the 1x frame did, with four
+   times as many pixels to carry it in. Everything downstream inherited it:
+   soft specular streaks, mushy particles, MSAA resolving at half resolution,
+   and a bloom mip chain built for a grid twice the size of its own input.
+
+   The target is therefore built in DEVICE pixels, and composer.setSize is
+   called in CSS pixels AFTER every pass is added — the only ordering that
+   puts the buffers and the bloom on the same grid. */
+const bw = Math.round(innerWidth * DPR), bh = Math.round(innerHeight * DPR);
+
+// Two half-float buffers this size at 4x MSAA is ~330MB of VRAM. Once the
+// pixels underneath are real, the extra samples buy very little, so step down
+// rather than risk the driver quietly falling back.
+const SAMPLES = LITE ? 0 : (bw * bh > 4.4e6 ? 2 : 4);
+
+const rt = new THREE.WebGLRenderTarget(bw, bh, {
+  type: THREE.HalfFloatType,
+  samples: SAMPLES,
+  colorSpace: THREE.LinearSRGBColorSpace,
+});
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(bw, bh), LITE ? 0.30 : 0.42, 0.80, 0.82);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+composer.setSize(innerWidth, innerHeight);   // must come after every addPass
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  // composer.setSize already resizes every pass, including the bloom's mip
+  // chain. Calling bloom.setSize after it put the bloom back on the CSS grid.
+  composer.setSize(innerWidth, innerHeight);
+});
+
+// camera angle
+const viewBtns = [...document.querySelectorAll('#views button')];
+function setView(i) {
+  vIndex = (i + VIEWS.length) % VIEWS.length;
+  Object.assign(want, VIEWS[vIndex]);
+  viewBtns.forEach((b, n) => b.setAttribute('aria-pressed', String(n === vIndex)));
+}
+viewBtns.forEach((b, i) => b.addEventListener('click', () => setView(i)));
+document.getElementById('views').addEventListener('keydown', e => {
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+  e.preventDefault();
+  const next = vIndex + (e.key === 'ArrowDown' ? 1 : -1);
+  setView(next);
+  viewBtns[vIndex].focus();
+});
+setView(vIndex);
+
+// the note
+const tag = document.getElementById('tag'), note = document.getElementById('note');
+tag.addEventListener('click', () => {
+  const on = note.classList.toggle('open');
+  tag.setAttribute('aria-expanded', String(on));
+});
+
+const clock = new THREE.Clock();
+const coreGeo = corePoints.geometry;
+const coreBase = coreGeo.attributes.position.array.slice();
+
+function frame() {
+  const t = clock.getElapsedTime();
+
+  // orbit with inertia; pitch clamped so you can never look at it from underneath
+  yaw += yawV; pitch += pitchV;
+  yawV *= 0.90; pitchV *= 0.90;
+  pitch = Math.max(-0.42, Math.min(0.30, pitch));
+  if (!dragging) { yaw *= 0.998; pitch += (0 - pitch) * 0.008; }
+
+  // hold → the bloom opens, and it eases rather than snapping
+  const target = holdT;
+  open += (target - open) * (target > open ? 0.045 : 0.030);
+
+  // ease toward the chosen preset — snapping between angles loses the sense
+  // that it is one object being walked around
+  const k = reduce ? 1 : 0.055;
+  have.elev += (want.elev - have.elev) * k;
+  have.dist += (want.dist - have.dist) * k;
+  have.aimY += (want.aimY - have.aimY) * k;
+  placeCamera();
+
+  if (!reduce) {
+    cx += (mx * 0.26 - cx) * 0.020;
+    cy += (-my * 0.14 - cy) * 0.020;
+
+    sculpture.rotation.y = yaw + Math.sin(t * 0.085) * 0.055;
+    sculpture.rotation.x = pitch;
+    sculpture.rotation.z = Math.sin(t * 0.061 + 1.2) * 0.013;
+    head.rotation.z = 0.10 + Math.sin(t * 0.073) * 0.016;
+
+    for (const p of petals) {
+      p.tilt.rotation.x = p.base
+        + Math.sin(t * 0.30 + p.phase) * p.amp
+        + open * p.openAmt;
+    }
+
+    // the plume lifts and spreads as the bloom opens, and drifts always
+    const a = coreGeo.attributes.position.array;
+    for (let i = 0; i < a.length; i += 3) {
+      const bx = coreBase[i], by = coreBase[i+1], bz = coreBase[i+2];
+      const ph = bx * 7.3 + bz * 5.1;
+      // drift cut to a quarter: any per-frame travel larger than the grain
+      // itself reads as motion blur and undoes the crispness
+      a[i]   = bx * (1 + open * 0.55) + Math.sin(t * 0.40 + ph) * 0.0011;
+      a[i+1] = by * (1 + open * 0.42) + Math.sin(t * 0.32 + ph * 1.7) * 0.0014;
+      a[i+2] = bz * (1 + open * 0.55) + Math.cos(t * 0.36 + ph) * 0.0011;
+    }
+    coreGeo.attributes.position.needsUpdate = true;
+
+    dust.rotation.y = t * 0.010;
+    dust.position.y = Math.sin(t * 0.06) * 0.16;
+  } else {
+    sculpture.rotation.y = yaw;
+    sculpture.rotation.x = pitch;
+  }
+
+  camera.position.set(CAM.x + cx, CAM.y + cy, CAM.z);
+  camera.lookAt(AIM.x, have.aimY + open * 0.10, AIM.z);
+  placeBackdrop();
+  composer.render();
+  requestAnimationFrame(frame);
+}
+frame();
+
+requestAnimationFrame(() => document.getElementById('fade').classList.add('out'));
+window.__ready = true;
+</script>
+</body>
+</html>

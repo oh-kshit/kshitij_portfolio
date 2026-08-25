@@ -1,0 +1,10 @@
+# Netlify reads this at the publish root.
+# HTML must always be revalidated, or a returning visitor can be served a
+# stale page from the browser's disk cache after a new deploy.
+/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Posters and video are referenced by fixed filenames, so they are cached but
+# not forever — a replaced poster picks up within the hour rather than never.
+/assets/*
+  Cache-Control: public, max-age=3600

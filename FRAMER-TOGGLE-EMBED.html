@@ -1,0 +1,211 @@
+<!--
+  FRAMER TOGGLE EMBED — paste this into your Framer site
+  ========================================================
+  What it does: adds a small "Manual / AI" switch, fixed top-right.
+  It starts on "Manual" (this site). Clicking it flashes the screen
+  black, then sends the visitor to your AI-directed portfolio — which
+  opens already flipped to "AI" and plays a matching flash, so the
+  jump between two different sites reads as one continuous page.
+
+  HOW TO ADD IT IN FRAMER
+  ------------------------
+  1. In the Framer editor, add an "Embed" component (Insert → Embed,
+     or drag a Code Embed onto the canvas).
+  2. Set it to render in the <body>, and set its size/position to
+     "Fixed" so it stays on screen while scrolling — or just leave the
+     component itself small (it positions its own contents via CSS
+     `position: fixed`, so the embed box itself can be any size/anywhere).
+  3. Paste everything below into that Embed's code box.
+  4. Replace AI_SITE_URL below with your deployed site's real URL
+     (the Netlify/custom-domain link, once it's live).
+  5. Publish.
+
+  That's it — no Framer API, no account needed. It's just HTML/CSS/JS
+  running inside your page, same as any Framer embed.
+-->
+
+<style>
+  .mode-toggle {
+    position: fixed;
+    top: 16px;
+    right: 28px;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 99px;
+    padding: 6px 12px;
+    cursor: pointer;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    transition: border-color 0.2s, background 0.2s;
+  }
+  .mode-toggle:hover { border-color: rgba(255,255,255,0.3); background: rgba(255,255,255,0.12); }
+
+  .mode-toggle .mode-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: rgba(0,0,0,0.75);
+    transition: color 0.25s;
+  }
+  /* if your Framer site has a dark background behind this embed,
+     swap the two colours below (rgba(0,0,0,..) <-> rgba(255,255,255,..)) */
+  .mode-toggle .mode-label.off { color: rgba(0,0,0,0.9); }
+
+  .mode-toggle .mode-track {
+    position: relative;
+    width: 34px;
+    height: 18px;
+    border-radius: 99px;
+    background: #9a9a9a;
+    flex-shrink: 0;
+  }
+  .mode-toggle .mode-knob {
+    position: absolute;
+    top: 2px; left: 2px;
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+  }
+  .mode-toggle.on .mode-knob { transform: translateX(16px); }
+  .mode-toggle.on .mode-track { background: #2b4bf2; }
+  .mode-toggle.on .mode-label.off { color: rgba(0,0,0,0.4); }
+  .mode-toggle.on .mode-label.on  { color: rgba(0,0,0,0.9); }
+
+  .mode-flash {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    pointer-events: none;
+    visibility: hidden;
+  }
+  .mode-flash.closing,
+  .mode-flash.opening { visibility: visible; }
+
+  .mode-flash svg { width: 100%; height: 100%; display: block; }
+
+  .mode-flash .iris {
+    transform-box: view-box;
+    transform-origin: 50px 50px;
+    transform: scale(3);
+  }
+  .mode-flash.closing .iris {
+    animation: irisClose 0.42s cubic-bezier(0.55, 0, 0.35, 1) forwards;
+  }
+  .mode-flash.opening .iris {
+    animation: irisOpen 0.72s cubic-bezier(0.16, 0.8, 0.3, 1) forwards;
+  }
+  @keyframes irisClose {
+    0%   { transform: scale(3)    rotate(0deg); }
+    82%  { transform: scale(0.06) rotate(26deg); }
+    100% { transform: scale(0)    rotate(30deg); }
+  }
+  @keyframes irisOpen {
+    0%   { transform: scale(0)    rotate(30deg); }
+    100% { transform: scale(3)    rotate(60deg); }
+  }
+  .mode-flash .iris-edge {
+    fill: none;
+    stroke: rgba(255,255,255,0.35);
+    stroke-width: 0.4;
+    vector-effect: non-scaling-stroke;
+  }
+
+  @media (max-width: 560px) {
+    .mode-toggle { top: auto; bottom: 16px; right: 16px; }
+  }
+</style>
+
+<button class="mode-toggle" id="modeToggleFramer" aria-label="Switch to AI-directed portfolio">
+  <span class="mode-label off">Manual</span>
+  <span class="mode-track"><span class="mode-knob"></span></span>
+  <span class="mode-label on">AI</span>
+</button>
+<div class="mode-flash" id="modeFlashFramer" aria-hidden="true">
+  <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <mask id="irisMaskFramer" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+        <rect x="0" y="0" width="100" height="100" fill="#fff"/>
+        <polygon class="iris" fill="#000" points="50,20 76,35 76,65 50,80 24,65 24,35"/>
+      </mask>
+    </defs>
+    <rect x="0" y="0" width="100" height="100" fill="#000" mask="url(#irisMaskFramer)"/>
+    <polygon class="iris iris-edge" points="50,20 76,35 76,65 50,80 24,65 24,35"/>
+  </svg>
+</div>
+
+<script>
+(function () {
+  // ↓↓↓ EDIT THIS — your deployed AI-portfolio URL ↓↓↓
+  var AI_SITE_URL = 'https://bright-kangaroo-31d7ae.netlify.app/';
+
+  // warm up the connection to the AI site so the jump feels instant
+  try {
+    ['preconnect', 'dns-prefetch'].forEach(function (rel) {
+      var l = document.createElement('link');
+      l.rel = rel;
+      l.href = AI_SITE_URL;
+      if (rel === 'preconnect') l.crossOrigin = '';
+      document.head.appendChild(l);
+    });
+  } catch (e) {}
+
+  var toggle = document.getElementById('modeToggleFramer');
+  var flash  = document.getElementById('modeFlashFramer');
+
+  // arriving here FROM the AI site: play the matching flash
+  var params = new URLSearchParams(window.location.search);
+  if (params.get('mode') === 'manual') {
+    flash.classList.add('opening');
+    var clean = window.location.pathname + window.location.hash;
+    window.history.replaceState(null, '', clean);
+  }
+
+  var navTimer = null;
+  var navigating = false;
+
+  function resetToggle() {
+    navigating = false;
+    clearTimeout(navTimer);
+    toggle.classList.remove('on');
+    flash.classList.remove('closing', 'opening');
+  }
+
+  toggle.addEventListener('click', function () {
+    if (navigating) return;               // ignore double taps
+    navigating = true;
+
+    toggle.classList.add('on');
+    flash.classList.remove('closing', 'opening');
+    void flash.offsetWidth;               // restart cleanly every time
+    flash.classList.add('closing');
+
+    // tell the AI site exactly which Framer site to send people back to
+    var here = window.location.origin + window.location.pathname;
+    var target = AI_SITE_URL
+      + (AI_SITE_URL.indexOf('?') > -1 ? '&' : '?')
+      + 'mode=ai&from=' + encodeURIComponent(here);
+
+    navTimer = setTimeout(function () { window.location.href = target; }, 400);
+  });
+
+  // Mobile restores this page from the back/forward cache. Wipe the stale
+  // state so the toggle keeps working on every return visit.
+  window.addEventListener('pageshow', function (e) {
+    resetToggle();
+    if (e.persisted) {
+      var p = new URLSearchParams(window.location.search);
+      if (p.get('mode') === 'manual') {
+        void flash.offsetWidth;
+        flash.classList.add('opening');
+      }
+    }
+  });
+  window.addEventListener('pagehide', function () { clearTimeout(navTimer); });
+})();
+</script>

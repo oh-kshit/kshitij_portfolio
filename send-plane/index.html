@@ -1,0 +1,861 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Send → paper plane</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --bg: #161616;
+    --cell: #1f1f1f;
+    --line: rgba(255,255,255,0.10);
+    --text: #ffffff;
+    --muted: #9b9b9b;
+    --dim: #6b6b6b;
+    --blue: #2b4bf2;
+  }
+
+  html, body { height: 100%; }
+  body {
+    background: #000;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+  }
+
+  /* the galaxy lives behind everything */
+  #sky { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; display: block; }
+  /* a whisper of vignette so the centre stays readable over the star band */
+  .vignette {
+    position: fixed; inset: 0; z-index: 1; pointer-events: none;
+    background: radial-gradient(circle at 50% 46%, rgba(0,0,0,0.62) 0%, rgba(0,0,0,0.25) 34%, rgba(0,0,0,0) 62%);
+  }
+
+  /* the plane canvas sits ON TOP of the UI — planes flying at the camera pass over it */
+  #fx { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+
+  .wrap { position: relative; z-index: 2; width: min(520px, 88vw); }
+
+  .composer {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 10px 10px 18px;
+    background: var(--cell);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    box-shadow: 0 18px 50px rgba(0,0,0,0.45);
+    transition: border-color 0.25s, transform 0.4s cubic-bezier(0.22,1,0.36,1);
+  }
+  .composer:focus-within { border-color: rgba(255,255,255,0.26); }
+  .composer.kick { transform: scale(0.985); }
+
+  #msg {
+    flex: 1; min-width: 0;
+    background: none; border: 0; outline: none;
+    color: var(--text);
+    font: 500 15px/1.4 inherit;
+    letter-spacing: -0.005em;
+  }
+  #msg::placeholder { color: var(--dim); }
+  #msg.launch { animation: lift 0.5s cubic-bezier(0.4,0,0.2,1) forwards; }
+  @keyframes lift { to { opacity: 0; transform: translateY(-14px); } }
+
+  .caret {
+    display: inline-block; width: 1.5px; height: 15px;
+    background: var(--muted); vertical-align: -2px;
+    animation: blink 1s steps(2) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .send {
+    position: relative; flex: 0 0 auto;
+    height: 42px; padding: 0 22px;
+    border: 0; border-radius: 999px;
+    background: var(--blue); color: #fff;
+    font: 600 14px/1 inherit;
+    cursor: pointer; overflow: hidden;
+    display: grid; place-items: center;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 0.42s cubic-bezier(0.34,1.56,0.64,1), background 0.3s, box-shadow 0.3s;
+    box-shadow: 0 6px 18px rgba(43,75,242,0.34);
+  }
+  .send:hover { box-shadow: 0 8px 26px rgba(43,75,242,0.5); }
+  .send:active { transform: scale(0.94); }
+  .send:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  .send.launch { animation: squash 0.5s cubic-bezier(0.34,1.56,0.64,1); }
+  @keyframes squash {
+    0%   { transform: scale(1,1); }
+    22%  { transform: scale(1.16,0.76); }
+    48%  { transform: scale(0.88,1.12); }
+    100% { transform: scale(1,1); }
+  }
+  .send .face {
+    grid-area: 1 / 1; display: flex; align-items: center; gap: 8px;
+    transition: opacity 0.22s, transform 0.32s cubic-bezier(0.22,1,0.36,1);
+  }
+  .send .face.out { opacity: 0; transform: translateY(-18px) scale(0.9); }
+  .send .face.tick { opacity: 0; transform: translateY(18px) scale(0.9); }
+  .send .face.tick.in { opacity: 1; transform: none; }
+  .send.done { background: #18b26a; box-shadow: 0 6px 20px rgba(24,178,106,0.4); }
+  .send svg { display: block; }
+  .tick-path { stroke-dasharray: 26; stroke-dashoffset: 26; }
+  .send .face.tick.in .tick-path { animation: draw 0.34s cubic-bezier(0.65,0,0.35,1) 0.06s forwards; }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+
+  .hint {
+    margin-top: 22px; text-align: center;
+    font-size: 12.5px; font-weight: 500; color: var(--dim);
+  }
+  .hint b { color: var(--muted); font-weight: 600; }
+
+  .streak {
+    position: absolute; left: 50%; top: -46px;
+    transform: translateX(-50%) scale(0.7);
+    padding: 5px 12px; border-radius: 999px;
+    background: rgba(255,255,255,0.08); border: 1px solid var(--line);
+    font-size: 11.5px; font-weight: 700; letter-spacing: 0.06em;
+    text-transform: uppercase; color: #fff;
+    opacity: 0; white-space: nowrap;
+    transition: opacity 0.25s, transform 0.35s cubic-bezier(0.34,1.56,0.64,1);
+  }
+  .streak.show { opacity: 1; transform: translateX(-50%) scale(1); }
+
+  /* ============ "how I made this" ============ */
+  .made-btn {
+    position: fixed; left: 20px; bottom: 18px; z-index: 8;
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 14px;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: rgba(255,255,255,0.05); color: var(--muted);
+    font: 600 12px/1 inherit; cursor: pointer;
+    transition: color 0.2s, border-color 0.2s, background 0.2s;
+  }
+  .made-btn:hover { color: #fff; border-color: rgba(255,255,255,0.28); background: rgba(255,255,255,0.09); }
+  .made-btn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+  .made-btn .dot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--blue);
+    box-shadow: 0 0 0 0 rgba(43,75,242,0.7);
+    animation: pulse 2.4s ease-out infinite;
+  }
+  @keyframes pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(43,75,242,0.6); }
+    70%  { box-shadow: 0 0 0 9px rgba(43,75,242,0); }
+    100% { box-shadow: 0 0 0 0 rgba(43,75,242,0); }
+  }
+
+  .sheet {
+    position: fixed; inset: 0; z-index: 9;
+    display: grid; place-items: end center;
+    background: rgba(0,0,0,0.5);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    opacity: 0; pointer-events: none; transition: opacity 0.3s;
+  }
+  .sheet.open { opacity: 1; pointer-events: auto; }
+  .sheet-inner {
+    width: min(680px, 94vw);
+    max-height: 86vh; overflow-y: auto;
+    margin-bottom: 3vh;
+    background: #191919; border: 1px solid var(--line);
+    border-radius: 20px; padding: 30px 32px 28px;
+    transform: translateY(24px); transition: transform 0.4s cubic-bezier(0.22,1,0.36,1);
+    box-shadow: 0 30px 80px rgba(0,0,0,0.6);
+  }
+  .sheet.open .sheet-inner { transform: none; }
+
+  .sheet h2 {
+    font-family: 'Instrument Serif', Georgia, serif;
+    font-weight: 400; font-size: 30px; line-height: 1.1; margin-bottom: 4px;
+  }
+  .sheet h2 em { font-style: italic; }
+  .sheet .meta { font-size: 12px; color: var(--dim); font-weight: 500; margin-bottom: 22px; }
+  .sheet h3 {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.11em; text-transform: uppercase;
+    color: var(--blue); margin: 22px 0 8px;
+  }
+  .sheet p { font-size: 14px; line-height: 1.65; color: #d6d6d6; }
+  .sheet ol { margin: 0; padding-left: 18px; }
+  .sheet li { font-size: 14px; line-height: 1.65; color: #d6d6d6; margin-bottom: 12px; }
+  .sheet li b { color: #fff; font-weight: 600; }
+  .sheet code {
+    background: #232323; border: 1px solid var(--line); border-radius: 5px;
+    padding: 1px 6px; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; color: #eab3ff;
+  }
+  .prompt {
+    background: #121212; border: 1px solid var(--line); border-left: 2px solid var(--blue);
+    border-radius: 10px; padding: 14px 16px;
+    font-size: 13.5px; line-height: 1.6; color: #c9c9c9; font-style: italic;
+  }
+  .sheet-close {
+    position: absolute; top: 14px; right: 16px;
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid var(--line); background: transparent; color: #fff;
+    display: grid; place-items: center; cursor: pointer; transition: background 0.2s;
+  }
+  .sheet-close:hover { background: rgba(255,255,255,0.1); }
+  .sheet-wrap { position: relative; }
+
+  @media (max-width: 560px) {
+    .made-btn { left: 50%; transform: translateX(-50%); }
+    .sheet-inner { padding: 26px 20px 22px; border-radius: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .send.launch, #msg.launch, .caret { animation: none; }
+  }
+</style>
+</head>
+<body>
+
+<canvas id="sky"></canvas>
+<div class="vignette"></div>
+<canvas id="fx"></canvas>
+
+<div class="wrap">
+  <div class="streak" id="streak"></div>
+
+  <div class="composer" id="composer">
+    <input id="msg" type="text" maxlength="60" autocomplete="off" spellcheck="false"
+           value="I love you, Kshitij">
+    <button class="send" id="send" type="button" aria-label="Send message">
+      <span class="face label" id="faceLabel">
+        Send
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 12h14M13 6l6 6-6 6"/>
+        </svg>
+      </span>
+      <span class="face tick" id="faceTick">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path class="tick-path" d="M5 12.5l4.5 4.5L19 7.5"/>
+        </svg>
+      </span>
+    </button>
+  </div>
+
+  <div class="hint" id="hint">Press <b>Send</b>. Then send it again, and again.</div>
+</div>
+
+<button class="made-btn" id="madeBtn"><span class="dot"></span>How I made this</button>
+
+<div class="sheet" id="sheet">
+  <div class="sheet-inner sheet-wrap">
+    <button class="sheet-close" id="sheetClose" aria-label="Close">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+
+    <h2>Send → <em>paper plane</em></h2>
+    <div class="meta">Hand-rolled 3D on canvas for the planes · three.js for the galaxy · one file</div>
+
+    <h3>The prompts that built it</h3>
+    <div class="prompt">"A send button that morphs into a paper plane and flies away leaving a
+    rainbow ribbon."<br><br>
+    Then, after seeing it: "don't let them fly in only one direction — I want them flying in 3D,
+    in every direction, including straight at the camera."<br><br>
+    Then: "make the background black and put it in space — a minimal Milky Way, classy, not a
+    screensaver."</div>
+
+    <h3>How it works</h3>
+    <p>Two independent 3D scenes stacked on top of each other. The galaxy is three.js — about
+    17,000 points, no textures beyond a single 64px blob and no custom shaders; the entire spiral
+    is one line of trigonometry and a warm-to-blue colour ramp. The planes are a separate 2D
+    canvas doing its own perspective by hand: each plane is four points in space with a velocity
+    that curves every frame, and a body of three triangles shaded differently so the fold reads as
+    it banks. The ribbon is the flight path itself, kept as 3D points and re-projected every frame
+    — which is why it thickens as a plane comes at you.</p>
+
+    <h3>Four things I learned</h3>
+    <ol>
+      <li><b>Where the camera stands matters more than how many stars you add.</b> The galaxy
+      looked like a smudge until I stopped viewing it from outside. Seen from out there it's a
+      pinwheel; move the camera down <em>into</em> the disc — where we actually live — and it
+      becomes a band across the sky. Same 17,000 points, completely different feeling.</li>
+
+      <li><b>Perspective is one divide.</b> <code>scale = focal / (focal + z)</code>. That single
+      line gives you the plane growing as it approaches, the ribbon thickening, the sparks
+      spreading — all of it falls out for free. I expected 3D to be the hard part. It wasn't.</li>
+
+      <li><b>A straight line doesn't read as flight.</b> The first version fired planes along fixed
+      paths and it looked like a screensaver. Rotating the velocity slightly every frame, and
+      banking the body into that turn, is the entire difference between "moving" and "flying".</li>
+
+      <li><b>The trail is the animation.</b> A plane is on screen for about a second and your eye
+      barely resolves it. The ribbon is what you actually watch — so most of the work went into
+      the thing that isn't the subject. Worth remembering next time.</li>
+    </ol>
+
+    <h3>The honest bit</h3>
+    <p>The first build had every plane leaving on the same arc to the top-right. It looked fine in
+    a screenshot and flat in motion. Screenshots are a bad way to judge an animation — I only
+    caught it by watching several sends in a row.</p>
+  </div>
+</div>
+
+<script>
+(() => {
+  const cv        = document.getElementById('fx');
+  const ctx       = cv.getContext('2d');
+  const btn       = document.getElementById('send');
+  const input     = document.getElementById('msg');
+  const composer  = document.getElementById('composer');
+  const faceLabel = document.getElementById('faceLabel');
+  const faceTick  = document.getElementById('faceTick');
+  const streakEl  = document.getElementById('streak');
+  const hint      = document.getElementById('hint');
+
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // ---------- canvas ----------
+  let W = 0, H = 0, DPR = 1, cx = 0, cy = 0;
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = cv.clientWidth; H = cv.clientHeight;
+    cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    cx = W / 2; cy = H / 2;
+  }
+  resize();
+  addEventListener('resize', resize);
+
+  // ---------- 3D ----------
+  // Camera sits at the origin looking down +z. The screen plane is z = 0.
+  // Negative z is BEHIND the screen, i.e. between the picture and your face —
+  // that's where a plane flying "at you" travels, and why it balloons in size.
+  const FOV = 720;
+  const NEAR = -FOV + 45;        // the closer this is to -FOV, the bigger a plane gets on approach
+
+  const project = p => {
+    const s = FOV / (FOV + p.z);
+    return { x: cx + p.x * s, y: cy + p.y * s, s };
+  };
+
+  const norm = v => {
+    const m = Math.hypot(v.x, v.y, v.z) || 1;
+    return { x: v.x / m, y: v.y / m, z: v.z / m };
+  };
+  const cross = (a, b) => ({
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  });
+  // Rodrigues — rotate v around unit axis k by angle a
+  function rotAxis(v, k, a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    const kv = cross(k, v);
+    const d = k.x * v.x + k.y * v.y + k.z * v.z;
+    return {
+      x: v.x * c + kv.x * s + k.x * d * (1 - c),
+      y: v.y * c + kv.y * s + k.y * d * (1 - c),
+      z: v.z * c + kv.z * s + k.z * d * (1 - c),
+    };
+  }
+
+  // paper dart, in local coords: +x forward, +y up, +z right
+  const BODY = {
+    nose: { x: 26, y: 0,  z: 0 },
+    tipL: { x: -18, y: 0, z: -16 },
+    tipR: { x: -18, y: 0, z: 16 },
+    keel: { x: -12, y: -9, z: 0 },
+  };
+
+  const planes = [];
+  const sparks = [];
+  let hueSeed = Math.random() * 360;
+
+  function makePlane(from) {
+    const atCamera = Math.random() < 0.55;
+    let d;
+
+    if (atCamera) {
+      // Aimed at you, but deliberately OFF-AXIS. A plane pointed exactly at the
+      // camera shows only its nose — a dot. Give it sideways travel and it banks
+      // past your head instead, body visible the whole way.
+      // Enough sideways travel to show the body, not so much that it leaves the
+      // frame before it gets close — that was the bug: it exited at 3x scale.
+      const th = Math.random() * Math.PI * 2;
+      const lat = 0.15 + Math.random() * 0.28;
+      d = norm({
+        x: Math.cos(th) * lat,
+        y: Math.sin(th) * lat * 0.7,
+        z: -(0.95 + Math.random() * 0.35),
+      });
+    } else {
+      d = norm({
+        x: Math.random() * 2 - 1,
+        y: (Math.random() * 2 - 1) * 0.8,
+        z: Math.abs(Math.random() * 2 - 1) + 0.25,
+      });
+    }
+
+    // Deliberately slow on approach. Perspective already makes an incoming plane
+    // appear to accelerate; measured, the first version peaked at 14x scale but
+    // got there in 800ms and was gone by 1.2s — you never saw the good part.
+    const speed = (atCamera ? 0.26 : 0.62) + Math.random() * (atCamera ? 0.08 : 0.13);
+    hueSeed = (hueSeed + 67) % 360;
+
+    return {
+      pos: { x: from.x - cx, y: from.y - cy, z: 0 },
+      vel: { x: d.x * speed, y: d.y * speed, z: d.z * speed },
+      axis: norm({ x: Math.random() - 0.5, y: Math.random() - 0.5, z: Math.random() - 0.5 }),
+      // radians per ms — this gentle constant turn is what sells "flight" over
+      // "projectile". Kept small on approach so it doesn't veer out of frame.
+      turn: (Math.random() - 0.5) * (atCamera ? 0.0011 : 0.0022),
+      roll: 0,
+      hue: hueSeed,
+      trail: [],
+      age: 0,
+      dead: false,
+    };
+  }
+
+  // ---------- drawing ----------
+  function drawBody(p) {
+    const f = norm(p.vel);
+    let up = { x: 0, y: -1, z: 0 };
+    let r = cross(f, up);
+    if (Math.hypot(r.x, r.y, r.z) < 0.01) { up = { x: 0, y: 0, z: 1 }; r = cross(f, up); }
+    r = norm(r);
+    up = norm(cross(r, f));
+    // bank into the turn
+    r  = rotAxis(r,  f, p.roll);
+    up = rotAxis(up, f, p.roll);
+
+    const world = v => ({
+      x: p.pos.x + f.x * v.x + up.x * v.y + r.x * v.z,
+      y: p.pos.y + f.y * v.x + up.y * v.y + r.y * v.z,
+      z: p.pos.z + f.z * v.x + up.z * v.y + r.z * v.z,
+    });
+
+    const N = world(BODY.nose), L = world(BODY.tipL), R = world(BODY.tipR), K = world(BODY.keel);
+    if (Math.min(N.z, L.z, R.z, K.z) <= NEAR) return;
+
+    const faces = [
+      { pts: [N, L, R], fill: '#ffffff' },   // top surface
+      { pts: [N, L, K], fill: '#c2c8d4' },   // left underside
+      { pts: [N, R, K], fill: '#8f98ab' },   // right underside
+    ];
+    // painter's algorithm — far faces first, so the fold looks solid
+    faces.sort((a, b) =>
+      (b.pts[0].z + b.pts[1].z + b.pts[2].z) - (a.pts[0].z + a.pts[1].z + a.pts[2].z));
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,255,255,0.5)';
+    ctx.shadowBlur = 14;
+    for (const face of faces) {
+      const a = project(face.pts[0]), b = project(face.pts[1]), c = project(face.pts[2]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(c.x, c.y); ctx.closePath();
+      ctx.fillStyle = face.fill;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+    ctx.restore();
+  }
+
+  // The ribbon is drawn as a tapered polygon, not a stack of thick line segments.
+  // Round-capped strokes overlap into visible beads once the ribbon is metres
+  // wide on approach; sharing edges between quads keeps it smooth at any scale.
+  function drawTrail(p) {
+    const pts = p.trail;
+    const n = pts.length;
+    if (n < 3) return;
+
+    const proj = new Array(n);
+    for (let i = 0; i < n; i++) {
+      proj[i] = pts[i].z > NEAR ? project(pts[i]) : null;
+    }
+
+    for (const pass of [{ w: 30, a: 0.13, l: 60 }, { w: 10, a: 0.92, l: 70 }]) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (let i = 1; i < n; i++) {
+        const pa = proj[i - 1], pb = proj[i];
+        if (!pa || !pb) continue;
+
+        let dx = pb.x - pa.x, dy = pb.y - pa.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.35) continue;
+        dx /= len; dy /= len;
+        const nx = -dy, ny = dx;                       // screen-space normal
+
+        const ka = (i - 1) / n, kb = i / n;            // 0 at the tail, 1 at the plane
+        const ha = Math.min(pass.w * ka * pts[i - 1].life * pa.s, 170) / 2;
+        const hb = Math.min(pass.w * kb * pts[i].life * pb.s, 170) / 2;
+        if (ha + hb < 0.3) continue;
+
+        ctx.beginPath();
+        ctx.moveTo(pa.x + nx * ha, pa.y + ny * ha);
+        ctx.lineTo(pb.x + nx * hb, pb.y + ny * hb);
+        ctx.lineTo(pb.x - nx * hb, pb.y - ny * hb);
+        ctx.lineTo(pa.x - nx * ha, pa.y - ny * ha);
+        ctx.closePath();
+        ctx.fillStyle = 'hsla(' + ((p.hue + kb * 210) % 360) + ',100%,' + pass.l + '%,' +
+                        (pass.a * pts[i].life) + ')';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  let prev = performance.now();
+  function frame(now) {
+    const dt = Math.min(now - prev, 50);
+    prev = now;
+    ctx.clearRect(0, 0, W, H);
+
+    for (let i = planes.length - 1; i >= 0; i--) {
+      const p = planes[i];
+      p.age += dt;
+
+      if (!p.dead) {
+        // curve the heading — a plane that flies straight looks like a projectile
+        p.vel = rotAxis(p.vel, p.axis, p.turn * dt);
+        p.roll += ((p.turn * 260) - p.roll) * 0.06;
+        // the closer it gets to your face, the faster it comes — this is the whole
+        // "it's going to hit me" feeling, and it's one multiplier
+        const boost = 1 + 0.8 * Math.max(0, -p.pos.z / FOV);
+        p.pos.x += p.vel.x * dt * boost;
+        p.pos.y += p.vel.y * dt * boost;
+        p.pos.z += p.vel.z * dt * boost;
+
+        p.trail.push({ x: p.pos.x, y: p.pos.y, z: p.pos.z, life: 1 });
+        if (p.trail.length > 200) p.trail.shift();
+
+        if (Math.random() < 0.5) {
+          const sp = 0.16;
+          sparks.push({
+            x: p.pos.x, y: p.pos.y, z: p.pos.z,
+            vx: (Math.random() - 0.5) * sp, vy: (Math.random() - 0.5) * sp,
+            vz: (Math.random() - 0.5) * sp + p.vel.z * 0.25,
+            life: 1, hue: (p.hue + Math.random() * 200) % 360, r: 1.6 + Math.random() * 2.2,
+          });
+        }
+
+        const pr = project(p.pos);
+        if (p.pos.z <= NEAR || p.pos.z > 3200 || p.age > 6000 ||
+            pr.x < -1400 || pr.x > W + 1400 || pr.y < -1400 || pr.y > H + 1400) {
+          p.dead = true;                       // ribbon lives on after the plane is gone
+        }
+      }
+
+      for (const q of p.trail) q.life -= dt / 1500;
+      while (p.trail.length && p.trail[0].life <= 0) p.trail.shift();
+      if (p.dead && !p.trail.length) { planes.splice(i, 1); continue; }
+    }
+
+    // far to near, so nearer ribbons cover farther ones correctly
+    const order = planes.slice().sort((a, b) => b.pos.z - a.pos.z);
+    for (const p of order) {
+      drawTrail(p);
+      if (!p.dead) drawBody(p);
+    }
+
+    // sparks
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
+      s.vy += 0.00016 * dt;
+      s.life -= dt / 800;
+      if (s.life <= 0 || s.z <= NEAR) { sparks.splice(i, 1); continue; }
+      const q = project(s);
+      const rr = s.r * s.life * q.s;
+      if (rr < 0.15) continue;
+      // fade sparks out as they pass the camera, so they don't land as flat discs
+      const near = Math.max(0, Math.min(1, (-s.z) / (FOV * 0.72)));
+      const a = s.life * (1 - near * 0.85);
+      if (a <= 0.02) continue;
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, Math.min(rr, 15), 0, Math.PI * 2);
+      ctx.fillStyle = 'hsla(' + s.hue + ',100%,72%,' + a + ')';
+      ctx.fill();
+    }
+    ctx.restore();
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // ---------- example messages ----------
+  const MESSAGES = [
+    'I love you, Kshitij',
+    "You're hired.",
+    'Ship it.',
+    'Day 2 of 20.',
+    'Tell them I said hi.',
+    'Okay, one more.',
+  ];
+  let msgIndex = 0, typeTimer = null;
+
+  function typeNext() {
+    clearInterval(typeTimer);
+    msgIndex = (msgIndex + 1) % MESSAGES.length;
+    const text = MESSAGES[msgIndex];
+    let i = 0;
+    input.value = '';
+    typeTimer = setInterval(() => {
+      input.value = text.slice(0, ++i);
+      if (i >= text.length) clearInterval(typeTimer);
+    }, 26);
+  }
+
+  // ---------- interaction ----------
+  let streak = 0, streakTimer = null, resetTimer = null;
+  const WORDS = ['again!', 'on a roll', 'unstoppable', 'okay, showoff', 'please stop'];
+
+  function launch() {
+    const r = btn.getBoundingClientRect();
+    const from = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    if (!reduce) planes.push(makePlane(from));
+
+    btn.classList.remove('launch'); void btn.offsetWidth; btn.classList.add('launch');
+    composer.classList.add('kick');
+    setTimeout(() => composer.classList.remove('kick'), 200);
+
+    if (input.value.trim()) {
+      input.classList.add('launch');
+      setTimeout(() => {
+        input.classList.remove('launch');
+        typeNext();
+      }, 470);
+    }
+
+    faceLabel.classList.add('out');
+    faceTick.classList.add('in');
+    btn.classList.add('done');
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      faceLabel.classList.remove('out');
+      faceTick.classList.remove('in');
+      btn.classList.remove('done');
+    }, 1000);
+
+    streak++;
+    if (streak > 1) {
+      streakEl.textContent = WORDS[Math.min(streak - 2, WORDS.length - 1)] + ' ×' + streak;
+      streakEl.classList.add('show');
+    }
+    clearTimeout(streakTimer);
+    streakTimer = setTimeout(() => { streak = 0; streakEl.classList.remove('show'); }, 1800);
+    if (streak === 3) hint.innerHTML = 'Some of them are coming right at you.';
+  }
+
+  btn.addEventListener('click', launch);
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); launch(); }
+  });
+  input.addEventListener('input', () => clearInterval(typeTimer));
+
+  // ---------- the sheet ----------
+  const sheet = document.getElementById('sheet');
+  const openSheet  = () => { sheet.classList.add('open'); document.getElementById('sheetClose').focus(); };
+  const closeSheet = () => { sheet.classList.remove('open'); document.getElementById('madeBtn').focus(); };
+  document.getElementById('madeBtn').addEventListener('click', openSheet);
+  document.getElementById('sheetClose').addEventListener('click', closeSheet);
+  sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
+  addEventListener('keydown', e => { if (e.key === 'Escape' && sheet.classList.contains('open')) closeSheet(); });
+})();
+</script>
+
+<!-- ============================================================
+     The galaxy. three.js, ~26k points, no textures and no shaders —
+     the whole thing is one spiral formula and a colour ramp.
+     ============================================================ -->
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const sky = document.getElementById('sky');
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const renderer = new THREE.WebGLRenderer({ canvas: sky, antialias: true, powerPreference: 'low-power' });
+renderer.setClearColor(0x000000, 1);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(52, 1, 0.1, 220);
+// Inside the disc, just above its plane, looking toward the core — the same
+// vantage point you have standing on Earth. Viewed from outside it's a
+// pinwheel; from in here it's a band across the sky, which is what we want.
+camera.position.set(0, 1.2, 13);
+// aim up and right of the core, so the bright bulge sits low-left in frame and
+// never fights the composer for the middle of the screen
+const LOOK = new THREE.Vector3(3.0, 1.6, 0);
+
+function fit() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+fit();
+addEventListener('resize', fit);
+
+// Restrained palette. Real spiral galaxies run warm in the core (old stars) and
+// blue at the rim (young ones) — following that is what keeps it from looking
+// like a rainbow screensaver.
+const C_CORE = new THREE.Color('#fff4e6');   // barely warm
+const C_MID  = new THREE.Color('#ffffff');   // white
+const C_EDGE = new THREE.Color('#cdd8ff');   // barely cool
+
+function arm(count, o = {}) {
+  const { radius = 26, arms = 3, spin = 0.85, spread = 0.38,
+          power = 2.8, rBias = 0.78, flat = 0.07 } = o;
+  const pos = new Float32Array(count * 3);
+  const col = new Float32Array(count * 3);
+  const c = new THREE.Color();
+
+  for (let i = 0; i < count; i++) {
+    const r = Math.pow(Math.random(), rBias) * radius;
+    const angle = ((i % arms) / arms) * Math.PI * 2 + r * spin;   // the spiral, in one line
+    // scatter grows with radius, so arms are tight at the core and wispy outside
+    const jitter = () =>
+      Math.pow(Math.random(), power) * (Math.random() < 0.5 ? 1 : -1) * spread * (r * 0.45 + 0.6);
+
+    pos[i * 3]     = Math.cos(angle) * r + jitter();
+    pos[i * 3 + 1] = jitter() * flat * 4;                          // flattened disc
+    pos[i * 3 + 2] = Math.sin(angle) * r + jitter();
+
+    const t = Math.min(r / radius, 1);
+    if (t < 0.5) c.copy(C_CORE).lerp(C_MID, t / 0.5);
+    else         c.copy(C_MID).lerp(C_EDGE, (t - 0.5) / 0.5);
+    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+// A bare THREE.Points draws square pixels. One 64px radial-gradient canvas as a
+// sprite turns every one of them into a soft round star — cheapest quality win
+// in the whole file.
+const SPRITE = (() => {
+  // A hard-edged disc with only a pixel of antialiasing. The earlier version was
+  // a soft radial falloff, which is what made every point read as a glow rather
+  // than a star. Crispness lives entirely in this texture.
+  const s = 32, c = document.createElement('canvas');
+  c.width = c.height = s;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  g.addColorStop(0.00, 'rgba(255,255,255,1)');
+  g.addColorStop(0.55, 'rgba(255,255,255,1)');
+  g.addColorStop(0.78, 'rgba(255,255,255,0.35)');
+  g.addColorStop(1.00, 'rgba(255,255,255,0)');
+  x.fillStyle = g;
+  x.fillRect(0, 0, s, s);
+  const t = new THREE.CanvasTexture(c);
+  t.minFilter = THREE.LinearFilter;
+  t.generateMipmaps = false;
+  return t;
+})();
+
+const mat = (size, opacity) => new THREE.PointsMaterial({
+  size, opacity, map: SPRITE, sizeAttenuation: true, vertexColors: true,
+  transparent: true, depthWrite: false, blending: THREE.NormalBlending,
+});
+
+// three passes instead of a custom shader: haze, a few brighter stars, a warm core
+const spinner = new THREE.Group();
+spinner.add(
+  new THREE.Points(arm(14000), mat(0.026, 0.58)),
+  new THREE.Points(arm(800, { spread: 0.26, power: 3.2 }), mat(0.048, 0.80)),
+  new THREE.Points(arm(1800, { radius: 7.0, spin: 1.6, spread: 0.5, rBias: 1.3 }), mat(0.032, 0.45)),
+);
+
+// (the bulge sprite was removed — it was the only remaining soft/bloom element,
+// and it fogged the core instead of letting individual points resolve)
+
+// Tilted almost edge-on and pushed off-centre, so it reads as a band across the
+// frame rather than a pinwheel behind the UI. That's the difference between
+// "space" and "screensaver".
+const tilt = new THREE.Group();
+tilt.add(spinner);
+tilt.rotation.x = 0.05;       // essentially in the plane of the disc
+tilt.rotation.z = 0.30;       // rolls the band into a diagonal across the frame
+tilt.position.set(0, 0, 0);
+scene.add(tilt);
+
+// unrelated far field, so the black isn't empty
+const FAR = 460;
+const fp = new Float32Array(FAR * 3), fc = new Float32Array(FAR * 3);
+const fcol = new THREE.Color();
+for (let i = 0; i < FAR; i++) {
+  const rr = 42 + Math.random() * 55;
+  const th = Math.random() * Math.PI * 2;
+  const ph = Math.acos(Math.random() * 2 - 1);
+  fp[i * 3]     = rr * Math.sin(ph) * Math.cos(th);
+  fp[i * 3 + 1] = rr * Math.cos(ph);
+  fp[i * 3 + 2] = rr * Math.sin(ph) * Math.sin(th);
+  const k = Math.random();
+  fcol.setHex(k > 0.9 ? 0xffd9a8 : k > 0.78 ? 0xa9b8ff : 0xffffff);
+  fc[i * 3] = fcol.r; fc[i * 3 + 1] = fcol.g; fc[i * 3 + 2] = fcol.b;
+}
+const farGeo = new THREE.BufferGeometry();
+farGeo.setAttribute('position', new THREE.BufferAttribute(fp, 3));
+farGeo.setAttribute('color', new THREE.BufferAttribute(fc, 3));
+const far = new THREE.Points(farGeo, mat(0.16, 0.55));
+scene.add(far);
+
+// the faintest parallax — enough to feel three-dimensional, not enough to notice
+let mx = 0, my = 0, cxp = 0, cyp = 0;
+if (!reduce) {
+  addEventListener('pointermove', e => {
+    mx = (e.clientX / innerWidth) * 2 - 1;
+    my = (e.clientY / innerHeight) * 2 - 1;
+  }, { passive: true });
+}
+
+renderer.render(scene, camera);
+function loop() {
+  if (!reduce) {
+    spinner.rotation.y += 0.00022;
+    far.rotation.y     += 0.00004;
+    cxp += (mx * 0.55 - cxp) * 0.025;
+    cyp += (-my * 0.35 - cyp) * 0.025;
+    camera.position.x = cxp;
+    camera.position.y = 1.2 + cyp;
+  }
+  camera.lookAt(LOOK);
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+window.__galaxyOK = true;
+</script>
+
+<script>
+  // If the module never runs — offline, opened as a file://, CDN blocked, no WebGL —
+  // paint a plain starfield instead of leaving a black rectangle.
+  setTimeout(function () {
+    if (window.__galaxyOK) return;
+    var c = document.getElementById('sky');
+    var x = c.getContext && c.getContext('2d');
+    if (!x) return;
+    function draw() {
+      var w = c.width = c.clientWidth, h = c.height = c.clientHeight;
+      x.fillStyle = '#000'; x.fillRect(0, 0, w, h);
+      for (var i = 0; i < 460; i++) {
+        x.globalAlpha = 0.2 + Math.random() * 0.6;
+        x.fillStyle = i % 9 === 0 ? '#ffd9a8' : (i % 7 === 0 ? '#a9b8ff' : '#ffffff');
+        x.beginPath();
+        x.arc(Math.random() * w, Math.random() * h, Math.random() * 1.3, 0, 6.283);
+        x.fill();
+      }
+      x.globalAlpha = 1;
+    }
+    draw();
+    addEventListener('resize', draw);
+  }, 2500);
+</script>
+</body>
+</html>

@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mercury menu</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  :root { --line: rgba(255,255,255,0.10); --muted: #9b9b9b; --dim: #6b6b6b; --blue: #2b4bf2; }
+  html, body { height: 100%; }
+  body {
+    background: #000;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: #fff; -webkit-font-smoothing: antialiased;
+    overflow: hidden; touch-action: none;
+  }
+  canvas, svg { display: block; }
+  #dust { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1; }
+  #spray { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+  #labels { position: fixed; inset: 0; z-index: 3; pointer-events: none; }
+
+  .lab {
+    position: absolute; transform: translate(-50%, -50%);
+    font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
+    color: #fff; text-shadow: 0 1px 6px rgba(0,0,0,0.6);
+    white-space: nowrap; opacity: 0;
+  }
+  .core-lab {
+    position: absolute; transform: translate(-50%, -50%);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+    color: rgba(255,255,255,0.85); white-space: nowrap; pointer-events: none;
+  }
+
+  .hint {
+    position: fixed; top: 44px; left: 50%; transform: translateX(-50%); z-index: 4;
+    font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--dim); white-space: nowrap; transition: color 0.3s;
+    text-align: center;
+  }
+  .hint.hot { color: #fff; }
+
+  .readout {
+    position: fixed; top: 20px; left: 50%; transform: translateX(-50%); z-index: 4;
+    display: flex; gap: 8px; align-items: center;
+    font-size: 11.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    color: var(--dim);
+  }
+  .readout b { color: #fff; font-variant-numeric: tabular-nums; }
+  .readout .sep { opacity: 0.3; }
+
+  .picked {
+    position: fixed; bottom: 96px; left: 50%; transform: translateX(-50%) translateY(10px);
+    z-index: 4; padding: 11px 20px; border-radius: 999px;
+    font-size: 13px; font-weight: 600; letter-spacing: 0.01em; color: #fff;
+    background: rgba(255,255,255,0.030);
+    backdrop-filter: blur(12px) saturate(130%); -webkit-backdrop-filter: blur(12px) saturate(130%);
+    border: 1px solid rgba(255,255,255,0.10);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.30), 0 26px 60px rgba(0,0,0,0.7);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.3s, transform 0.42s cubic-bezier(0.34,1.56,0.64,1);
+    white-space: nowrap;
+  }
+  .picked.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .picked .sw { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 9px; vertical-align: 0px; }
+
+  .chrome {
+    position: fixed; bottom: 20px; z-index: 4;
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 14px;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: rgba(255,255,255,0.045);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    color: var(--muted); font: 600 12px/1 inherit; cursor: pointer;
+    transition: color 0.2s, border-color 0.2s, background 0.2s, opacity 0.3s;
+  }
+  .chrome:hover { color: #fff; border-color: rgba(255,255,255,0.28); background: rgba(255,255,255,0.09); }
+  #madeBtn { left: 20px; }
+  #resetBtn { right: 20px; opacity: 0; pointer-events: none; }
+  #resetBtn.show { opacity: 1; pointer-events: auto; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); animation: pulse 2.4s ease-out infinite; }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(43,75,242,0.6); }
+    70% { box-shadow: 0 0 0 9px rgba(43,75,242,0); }
+    100% { box-shadow: 0 0 0 0 rgba(43,75,242,0); }
+  }
+
+  .sheet {
+    position: fixed; inset: 0; z-index: 9; display: grid; place-items: end center;
+    background: rgba(0,0,0,0.6); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    opacity: 0; pointer-events: none; transition: opacity 0.3s;
+  }
+  .sheet.open { opacity: 1; pointer-events: auto; }
+  .sheet-inner {
+    position: relative; width: min(680px, 94vw); max-height: 86vh; overflow-y: auto;
+    margin-bottom: 3vh; background: #131313; border: 1px solid var(--line);
+    border-radius: 20px; padding: 30px 32px 28px;
+    transform: translateY(24px); transition: transform 0.4s cubic-bezier(0.22,1,0.36,1);
+    box-shadow: 0 30px 80px rgba(0,0,0,0.7);
+  }
+  .sheet.open .sheet-inner { transform: none; }
+  .sheet h2 { font-family: 'Instrument Serif', Georgia, serif; font-weight: 400; font-size: 30px; line-height: 1.1; margin-bottom: 4px; }
+  .sheet h2 em { font-style: italic; }
+  .sheet .meta { font-size: 12px; color: var(--dim); font-weight: 500; margin-bottom: 22px; }
+  .sheet h3 { font-size: 11px; font-weight: 700; letter-spacing: 0.11em; text-transform: uppercase; color: var(--blue); margin: 22px 0 8px; }
+  .sheet p { font-size: 14px; line-height: 1.65; color: #d6d6d6; }
+  .sheet ol { margin: 0; padding-left: 18px; }
+  .sheet li { font-size: 14px; line-height: 1.65; color: #d6d6d6; margin-bottom: 12px; }
+  .sheet li b { color: #fff; font-weight: 600; }
+  .sheet code { background: #232323; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; color: #eab3ff; }
+  .prompt { background: #0c0c0c; border: 1px solid var(--line); border-left: 2px solid var(--blue); border-radius: 10px; padding: 14px 16px; font-size: 13.5px; line-height: 1.6; color: #c9c9c9; font-style: italic; }
+  .sheet-close { position: absolute; top: 14px; right: 16px; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: transparent; color: #fff; display: grid; place-items: center; cursor: pointer; }
+  .sheet-close:hover { background: rgba(255,255,255,0.1); }
+</style>
+</head>
+<body>
+
+<canvas id="dust"></canvas>
+
+<svg id="scene">
+  <defs>
+    <!-- The entire gooey effect: blur everything, then crush the alpha channel
+         with an enormous contrast. Soft overlapping edges snap into one hard
+         silhouette. Two primitives. That's it. -->
+    <filter id="goo">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="13" result="blur"/>
+      <feColorMatrix in="blur" mode="matrix"
+        values="1 0 0 0 0
+                0 1 0 0 0
+                0 0 1 0 0
+                0 0 0 30 -13" result="goo"/>
+    </filter>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="16" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <g id="glowLayer" opacity="0.30" filter="url(#glow)"></g>
+  <g id="gooLayer" filter="url(#goo)"></g>
+</svg>
+
+<canvas id="spray"></canvas>
+<div id="labels"></div>
+
+<div class="readout"><span>Loose <b id="rLoose">0</b></span><span class="sep">·</span><span>Merges <b id="rMerge">0</b></span></div>
+<div class="hint" id="hint">Press the blob. Then pull a finger until it tears</div>
+
+<div class="picked" id="picked"><span class="sw" id="pickedSw"></span><span id="pickedTxt"></span></div>
+
+<button class="chrome" id="madeBtn"><span class="dot"></span>How I made this</button>
+<button class="chrome" id="resetBtn">Re-absorb</button>
+
+<div class="sheet" id="sheet">
+  <div class="sheet-inner">
+    <button class="sheet-close" id="sheetClose" aria-label="Close">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+    <h2>Mercury <em>menu</em></h2>
+    <div class="meta">SVG filter · hand-rolled springs · no libraries · one file</div>
+
+    <h3>The prompt that started it</h3>
+    <div class="prompt">"One blob button. Press it and coloured blobs stretch out of it like liquid
+    mercury, connected by gooey necks."<br><br>
+    Plus the standing note from the piece before it: don't make it a button — make it something
+    you can play with. So the necks can be stretched until they <b>tear</b>, and what breaks off
+    stays loose in the room until it finds something to merge back into.</div>
+
+    <h3>How it works</h3>
+    <p>Everything you see is circles. The gooey look is one SVG filter: blur the whole group, then
+    crush the alpha channel with a huge contrast matrix, so soft overlapping edges snap into a
+    single hard silhouette. Each option is a spring chasing a target — its slot when the menu is
+    open, your cursor when you grab it. Pull one past its limit and the neck tears, and the blob
+    becomes a free droplet drifting in the room. Droplets that touch merge into bigger ones, and
+    anything that finds the core gets swallowed.</p>
+
+    <h3>Five things I learned</h3>
+    <ol>
+      <li><b>The famous gooey filter is two lines.</b> <code>feGaussianBlur</code> then
+      <code>feColorMatrix</code> with a ~30× alpha multiplier and a negative offset. That's the
+      whole trick — everything else is just deciding where to put circles. I'd assumed it was
+      shader work.</li>
+
+      <li><b>Text cannot go inside the filter.</b> Labels put in the gooey group came out as
+      illegible soup. They live on a separate unfiltered layer above, positioned per frame to
+      follow the blobs. Anything with detail has to stay out of the goo.</li>
+
+      <li><b>Blur only merges what's already close.</b> The filter fuses shapes overlapping within
+      roughly a radius. Past that a menu item just floats free — so the neck has to be drawn
+      explicitly, as a tapered shape between the two circles, thinning with distance. The goo
+      makes it <em>look</em> like surface tension, but the surface tension is hand-drawn.</li>
+
+      <li><b>Invisible things are still there.</b> Once droplets became grabbable, pressing the
+      closed blob stopped opening the menu — because while closed, all five options are stacked
+      invisibly <em>inside</em> the core, so the hit test happily grabbed one and dragged it out.
+      Took a trace to spot: the menu never opened, yet a piece kept tearing off it. Hit testing
+      has to know about state, not just geometry.</li>
+
+      <li><b>A break needs debris to be believed.</b> When the neck first snapped it simply
+      vanished, and it read as a bug. Spraying a handful of small droplets at the tear point —
+      which then get pulled toward whichever blob is nearer — is what turned "it disappeared" into
+      "it broke".</li>
+    </ol>
+
+    <h3>The honest bit</h3>
+    <p>My first version had the menu snap open on click, which looked good and lasted about four
+    seconds of interest. Making the connection breakable is what gave it a reason to exist —
+    almost everyone tries to tear it apart before they ever pick an option.</p>
+  </div>
+</div>
+
+<script>
+(() => {
+  const ITEMS = [
+    { label: 'Share',  c: '#3b82f6' },
+    { label: 'Save',   c: '#a855f7' },
+    { label: 'Copy',   c: '#14b8a6' },
+    { label: 'Tweak',  c: '#f59e0b' },
+    { label: 'Delete', c: '#ef4444' },
+  ];
+  const CORE_C = '#e8e8ee';
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const svg = document.getElementById('scene');
+  const gooLayer = document.getElementById('gooLayer');
+  const glowLayer = document.getElementById('glowLayer');
+  const labelsEl = document.getElementById('labels');
+  const sprayCv = document.getElementById('spray'), sctx = sprayCv.getContext('2d');
+  const hint = document.getElementById('hint');
+  const rLoose = document.getElementById('rLoose'), rMerge = document.getElementById('rMerge');
+  const picked = document.getElementById('picked');
+  const resetBtn = document.getElementById('resetBtn');
+
+  let W = 0, H = 0, CX = 0, CY = 0;
+  function resize() {
+    const d = Math.min(window.devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    sprayCv.width = Math.round(W * d); sprayCv.height = Math.round(H * d);
+    sctx.setTransform(d, 0, 0, d, 0, 0);
+    CX = W / 2; CY = H / 2 - 10;
+  }
+  resize(); addEventListener('resize', resize);
+
+  // ---------- dust ----------
+  (() => {
+    const dc = document.getElementById('dust'), dx = dc.getContext('2d');
+    let dw, dh, motes = [];
+    function build() {
+      const d = Math.min(window.devicePixelRatio || 1, 2);
+      dw = innerWidth; dh = innerHeight;
+      dc.width = Math.round(dw * d); dc.height = Math.round(dh * d);
+      dx.setTransform(d, 0, 0, d, 0, 0);
+      motes = Array.from({ length: Math.round(dw * dh / 12000) }, () => ({
+        x: Math.random() * dw, y: Math.random() * dh,
+        r: 0.4 + Math.random() * 0.9, a: 0.1 + Math.random() * 0.35,
+        vx: (Math.random() - 0.5) * 0.05, vy: -0.03 - Math.random() * 0.06,
+        w: Math.random() < 0.12,
+      }));
+    }
+    build(); addEventListener('resize', build);
+    (function paint() {
+      dx.clearRect(0, 0, dw, dh);
+      for (const m of motes) {
+        m.x += m.vx; m.y += m.vy;
+        if (m.y < -4) { m.y = dh + 4; m.x = Math.random() * dw; }
+        dx.globalAlpha = m.a; dx.fillStyle = m.w ? '#cdd8ff' : '#fff';
+        dx.beginPath(); dx.arc(m.x, m.y, m.r, 0, 6.2832); dx.fill();
+      }
+      dx.globalAlpha = 1; requestAnimationFrame(paint);
+    })();
+  })();
+
+  // ---------- state ----------
+  const CORE_R = 36, ITEM_R = 25, REST = 128, SNAP = 232;
+  let open = 0, openTarget = 0;
+  let grabbed = null, pointer = { x: 0, y: 0, down: false, px: 0, py: 0 };
+  let merges = 0, corePulse = 0;
+
+  const items = ITEMS.map((it, i) => {
+    const spread = 152, start = -90 - spread / 2 + (spread / (ITEMS.length - 1)) * i;
+    const a = start * Math.PI / 180;
+    return { ...it, a, x: CX, y: CY, vx: 0, vy: 0, r: ITEM_R, attached: true, el: null, lab: null };
+  });
+  const drops = [];
+  const bits = [];
+
+  items.forEach(it => {
+    const d = document.createElement('div');
+    d.className = 'lab'; d.textContent = it.label;
+    labelsEl.appendChild(d); it.lab = d;
+  });
+  const coreLab = document.createElement('div');
+  coreLab.className = 'core-lab'; coreLab.textContent = 'Menu';
+  labelsEl.appendChild(coreLab);
+
+  // ---------- svg node pool ----------
+  const NS = 'http://www.w3.org/2000/svg';
+  const circles = [], necks = [], glows = [];
+  function circle(pool, layer) {
+    const c = document.createElementNS(NS, 'circle');
+    layer.appendChild(c); pool.push(c); return c;
+  }
+  function neckNode() {
+    const p = document.createElementNS(NS, 'path');
+    gooLayer.appendChild(p); necks.push(p); return p;
+  }
+
+  function spray(x, y, colour, n, power) {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, s = (0.5 + Math.random() * 2.6) * power;
+      bits.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+                  r: 1.4 + Math.random() * 3.2, life: 1, c: colour });
+    }
+  }
+
+  function showPicked(it) {
+    document.getElementById('pickedSw').style.background = it.c;
+    document.getElementById('pickedTxt').textContent = it.label + ' — picked';
+    picked.classList.add('show');
+    clearTimeout(showPicked._t);
+    showPicked._t = setTimeout(() => picked.classList.remove('show'), 1600);
+  }
+
+  // ---------- input ----------
+  // Anything loose is grabbable, not just the attached options — otherwise the
+  // droplets you tear off are inert and there's nothing to do with them.
+  function near(x, y) {
+    let best = null, bd = 1e9;
+    for (const it of items) {
+      if (!it.attached) continue;
+      const d = Math.hypot(x - it.x, y - it.y);
+      if (d < it.r + 26 && d < bd) { bd = d; best = it; }
+    }
+    for (const p of drops) {
+      const d = Math.hypot(x - p.x, y - p.y);
+      if (d < p.r + 26 && d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  svg.addEventListener('pointerdown', e => {
+    pointer.down = true; pointer.x = e.clientX; pointer.y = e.clientY;
+    pointer.px = e.clientX; pointer.py = e.clientY;
+    const dCore = Math.hypot(e.clientX - CX, e.clientY - CY);
+    let g = near(e.clientX, e.clientY);
+    // While closed, every option is stacked invisibly inside the core — so a press
+    // on the blob would "grab" one of them instead of opening the menu.
+    if (g && g.attached && open < 0.4) g = null;
+    if (g) {
+      grabbed = g;
+      hint.classList.add('hot');
+      hint.textContent = g.attached ? 'Pull until it tears' : 'Throw it at another one';
+      return;
+    }
+    if (dCore < CORE_R + 26) {
+      openTarget = openTarget > 0.5 ? 0 : 1;
+      corePulse = 1;
+      hint.textContent = openTarget ? 'Grab one and pull' : 'Press and hold the blob';
+    }
+    svg.setPointerCapture(e.pointerId);
+  });
+
+  svg.addEventListener('pointermove', e => {
+    pointer.px = pointer.x; pointer.py = pointer.y;
+    pointer.x = e.clientX; pointer.y = e.clientY;
+  });
+
+  function release() {
+    pointer.down = false;
+    if (grabbed) {
+      if (grabbed.attached) {
+        const d = Math.hypot(grabbed.x - CX, grabbed.y - CY);
+        if (d < SNAP * 0.8) { showPicked(grabbed); corePulse = 1; }
+      }
+      grabbed = null;
+      hint.classList.remove('hot');
+      hint.textContent = 'Grab one and pull';
+    }
+  }
+  svg.addEventListener('pointerup', release);
+  svg.addEventListener('pointercancel', release);
+
+  resetBtn.addEventListener('click', () => {
+    for (const d of drops) d.homing = true;
+  });
+
+  // ---------- simulation ----------
+  function tick() {
+    // core
+    corePulse *= 0.9;
+    open += (openTarget - open) * 0.14;
+
+    for (const it of items) {
+      if (!it.attached) continue;
+      let tx, ty;
+      if (grabbed === it) { tx = pointer.x; ty = pointer.y; }
+      else {
+        const reach = REST * open;
+        tx = CX + Math.cos(it.a) * reach;
+        ty = CY + Math.sin(it.a) * reach;
+      }
+      const k = grabbed === it ? 0.34 : 0.20;
+      it.vx += (tx - it.x) * k; it.vy += (ty - it.y) * k;
+      it.vx *= 0.62; it.vy *= 0.62;
+      it.x += it.vx; it.y += it.vy;
+
+      // tear
+      const dx = it.x - CX, dy = it.y - CY, d = Math.hypot(dx, dy);
+      if (grabbed === it && d > SNAP) {
+        it.attached = false;
+        grabbed = null;
+        const ux = dx / d, uy = dy / d;
+        drops.push({ x: it.x, y: it.y, r: it.r, c: it.c,
+                     vx: (pointer.x - pointer.px) * 0.9 + ux * 2,
+                     vy: (pointer.y - pointer.py) * 0.9 + uy * 2, homing: false });
+        spray(CX + ux * (d * 0.55), CY + uy * (d * 0.55), it.c, 14, 1.1);
+        spray(it.x - ux * it.r, it.y - uy * it.r, it.c, 8, 0.8);
+        hint.classList.remove('hot');
+        hint.textContent = 'It broke. Drag them together to merge';
+        resetBtn.classList.add('show');
+      }
+    }
+
+    // droplets
+    for (let i = drops.length - 1; i >= 0; i--) {
+      const p = drops[i];
+      if (grabbed === p) {
+        p.vx = (pointer.x - pointer.px) * 0.85;
+        p.vy = (pointer.y - pointer.py) * 0.85;
+        p.x = pointer.x; p.y = pointer.y;
+        continue;
+      }
+      if (p.homing) {
+        const dx = CX - p.x, dy = CY - p.y, d = Math.hypot(dx, dy) || 1;
+        p.vx += (dx / d) * 0.9; p.vy += (dy / d) * 0.9;
+      }
+      p.vx *= 0.985; p.vy *= 0.985;
+      p.x += p.vx; p.y += p.vy;
+      if (p.x < p.r) { p.x = p.r; p.vx = Math.abs(p.vx) * 0.6; }
+      if (p.x > W - p.r) { p.x = W - p.r; p.vx = -Math.abs(p.vx) * 0.6; }
+      if (p.y < p.r) { p.y = p.r; p.vy = Math.abs(p.vy) * 0.6; }
+      if (p.y > H - p.r) { p.y = H - p.r; p.vy = -Math.abs(p.vy) * 0.6; }
+
+      // swallowed by the core
+      if (Math.hypot(p.x - CX, p.y - CY) < CORE_R + p.r * 0.55) {
+        const it = items.find(x => !x.attached && x.c === p.c);
+        if (it) { it.attached = true; it.x = CX; it.y = CY; it.vx = it.vy = 0; }
+        spray(p.x, p.y, p.c, 12, 1);
+        corePulse = 1;
+        drops.splice(i, 1);
+        if (!drops.length) { resetBtn.classList.remove('show'); hint.textContent = 'Grab one and pull'; }
+        continue;
+      }
+    }
+
+    // droplet + droplet merge
+    for (let i = 0; i < drops.length; i++) {
+      for (let j = i + 1; j < drops.length; j++) {
+        const a = drops[i], b = drops[j];
+        if (Math.hypot(a.x - b.x, a.y - b.y) < (a.r + b.r) * 0.72) {
+          const m1 = a.r * a.r, m2 = b.r * b.r;
+          a.x = (a.x * m1 + b.x * m2) / (m1 + m2);
+          a.y = (a.y * m1 + b.y * m2) / (m1 + m2);
+          a.vx = (a.vx * m1 + b.vx * m2) / (m1 + m2);
+          a.vy = (a.vy * m1 + b.vy * m2) / (m1 + m2);
+          a.r = Math.sqrt(m1 + m2);
+          spray(a.x, a.y, b.c, 10, 0.9);
+          drops.splice(j, 1);
+          merges++; rMerge.textContent = merges;
+          j--;
+        }
+      }
+    }
+    rLoose.textContent = drops.length;
+
+    for (let i = bits.length - 1; i >= 0; i--) {
+      const b = bits[i];
+      b.x += b.vx; b.y += b.vy; b.vx *= 0.93; b.vy *= 0.93;
+      b.life -= 0.03;
+      if (b.life <= 0) bits.splice(i, 1);
+    }
+  }
+
+  // ---------- render ----------
+  function neckPath(ax, ay, ar, bx, by, br) {
+    const dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy) || 1;
+    const t = Math.min(d / SNAP, 1);
+    // the neck thins as it stretches, and is gone at the tear point
+    const wa = ar * (0.86 - 0.66 * t), wb = br * (0.82 - 0.62 * t);
+    if (wa < 0.6 || wb < 0.6) return '';
+    const ux = dx / d, uy = dy / d, nx = -uy, ny = ux;
+    const mx = (ax + bx) / 2, my = (ay + by) / 2;
+    const bow = (1 - t) * 0.28 * d;           // slight sag, like real surface tension
+    const cx1 = mx + nx * (wa + wb) * 0.34 - ux * 0, cy1 = my + ny * (wa + wb) * 0.34;
+    return 'M' + (ax + nx * wa) + ',' + (ay + ny * wa) +
+           'Q' + cx1 + ',' + cy1 + ' ' + (bx + nx * wb) + ',' + (by + ny * wb) +
+           'L' + (bx - nx * wb) + ',' + (by - ny * wb) +
+           'Q' + (mx - nx * (wa + wb) * 0.34) + ',' + (my - ny * (wa + wb) * 0.34) + ' ' +
+                 (ax - nx * wa) + ',' + (ay - ny * wa) + 'Z';
+  }
+
+  function draw() {
+    const shapes = [];
+    const coreR = CORE_R * (1 + corePulse * 0.18);
+    shapes.push({ x: CX, y: CY, r: coreR, c: CORE_C });
+    for (const it of items) if (it.attached) shapes.push({ x: it.x, y: it.y, r: it.r, c: it.c });
+    for (const p of drops) shapes.push({ x: p.x, y: p.y, r: p.r, c: p.c });
+
+    while (circles.length < shapes.length) circle(circles, gooLayer);
+    while (glows.length < shapes.length) circle(glows, glowLayer);
+    circles.forEach((c, i) => {
+      const s = shapes[i];
+      if (!s) { c.setAttribute('r', 0); glows[i].setAttribute('r', 0); return; }
+      c.setAttribute('cx', s.x); c.setAttribute('cy', s.y); c.setAttribute('r', s.r);
+      c.setAttribute('fill', s.c);
+      const g = glows[i];
+      g.setAttribute('cx', s.x); g.setAttribute('cy', s.y); g.setAttribute('r', s.r * 0.8);
+      g.setAttribute('fill', s.c);
+    });
+
+    const paths = [];
+    for (const it of items) {
+      if (!it.attached || open < 0.02) continue;
+      const p = neckPath(CX, CY, coreR, it.x, it.y, it.r);
+      if (p) paths.push({ d: p, c: it.c });
+    }
+    while (necks.length < paths.length) neckNode();
+    necks.forEach((n, i) => {
+      if (!paths[i]) { n.setAttribute('d', ''); return; }
+      n.setAttribute('d', paths[i].d); n.setAttribute('fill', paths[i].c);
+    });
+
+    // labels ride above the filter, never inside it
+    for (const it of items) {
+      const vis = it.attached ? open : 0;
+      it.lab.style.opacity = vis * 0.95;
+      const off = it.r + 22;
+      it.lab.style.left = (it.x + Math.cos(it.a) * off) + 'px';
+      it.lab.style.top = (it.y + Math.sin(it.a) * off) + 'px';
+    }
+    coreLab.style.left = CX + 'px';
+    coreLab.style.top = CY + 'px';
+    coreLab.style.opacity = 1 - open;
+
+    sctx.clearRect(0, 0, W, H);
+    for (const b of bits) {
+      sctx.globalAlpha = Math.max(b.life, 0);
+      sctx.fillStyle = b.c;
+      sctx.beginPath(); sctx.arc(b.x, b.y, b.r * b.life, 0, 6.2832); sctx.fill();
+    }
+    sctx.globalAlpha = 1;
+  }
+
+  (function loop() { tick(); draw(); requestAnimationFrame(loop); })();
+
+  // ---------- sheet ----------
+  const sheet = document.getElementById('sheet');
+  document.getElementById('madeBtn').addEventListener('click', () => sheet.classList.add('open'));
+  document.getElementById('sheetClose').addEventListener('click', () => sheet.classList.remove('open'));
+  sheet.addEventListener('click', e => { if (e.target === sheet) sheet.classList.remove('open'); });
+  addEventListener('keydown', e => { if (e.key === 'Escape') sheet.classList.remove('open'); });
+})();
+</script>
+</body>
+</html>

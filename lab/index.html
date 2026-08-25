@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lab — Kshitij Patel</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { margin:0; padding:0; box-sizing:border-box; }
+  :root {
+    --bg:#111113; --panel:#17171a; --line:#242429;
+    --ink:#e9eaee; --dim:#8d8f98; --faint:#5d5f68; --accent:#2b4bf2;
+  }
+  html { scroll-behavior:smooth; }
+  body { background:var(--bg); color:var(--ink); min-height:100%;
+         font:400 15px/1.6 Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+         -webkit-font-smoothing:antialiased; }
+
+  .wrap { max-width:1060px; margin:0 auto; padding:0 28px 120px; }
+
+  header { padding:96px 0 56px; }
+  .kicker { font-size:10.5px; letter-spacing:.22em; text-transform:uppercase;
+            color:var(--faint); margin-bottom:22px; }
+  h1 { font-family:'Instrument Serif', Georgia, serif; font-weight:400;
+       font-size:clamp(38px, 6.2vw, 66px); line-height:1.02; letter-spacing:-.01em; }
+  h1 em { font-style:italic; color:var(--dim); }
+  .lede { margin-top:22px; max-width:52ch; color:var(--dim); font-size:15.5px; }
+  .back { display:inline-block; margin-top:26px; font-size:12.5px; letter-spacing:.02em;
+          color:var(--faint); text-decoration:none; border-bottom:1px solid transparent;
+          transition:color .25s, border-color .25s; }
+  .back:hover { color:var(--ink); border-color:var(--line); }
+
+  /* ── the list ── */
+  .list { border-top:1px solid var(--line); }
+  .row { display:grid; grid-template-columns:52px 1fr auto; gap:24px; align-items:start;
+         width:100%; text-align:left; background:none; border:0; cursor:pointer;
+         padding:30px 6px 30px 2px; border-bottom:1px solid var(--line);
+         color:inherit; font:inherit; transition:background .3s ease; }
+  .row:hover, .row:focus-visible { background:#15151a; outline:none; }
+  .row:focus-visible { box-shadow:inset 2px 0 0 var(--accent); }
+  .num { font-size:11px; letter-spacing:.12em; color:var(--faint); padding-top:6px;
+         font-variant-numeric:tabular-nums; }
+  .rtitle { display:block; font-family:'Instrument Serif', Georgia, serif; font-size:26px; line-height:1.15;
+            letter-spacing:.005em; margin-bottom:8px; }
+  .rdesc { display:block; color:var(--dim); font-size:14px; max-width:62ch; }
+  .tags { margin-top:13px; display:flex; flex-wrap:wrap; gap:7px; }
+  .tag { font-size:10px; letter-spacing:.10em; text-transform:uppercase;
+         color:var(--faint); border:1px solid var(--line); border-radius:99px; padding:4px 9px; }
+  .open { align-self:center; font-size:11px; letter-spacing:.16em; text-transform:uppercase;
+          color:var(--faint); white-space:nowrap; transition:color .25s ease; }
+  .row:hover .open { color:var(--ink); }
+  .open i { font-style:normal; display:inline-block; margin-left:8px;
+            transition:transform .3s cubic-bezier(.22,1,.36,1); }
+  .row:hover .open i { transform:translateX(4px); }
+
+  footer { margin-top:64px; color:var(--faint); font-size:12.5px; line-height:1.75; }
+  footer code { background:#1c1c21; padding:2px 6px; border-radius:4px;
+                font:12px ui-monospace, Menlo, monospace; color:#b9bcc6; }
+
+  /* ── the viewer: one iframe at a time, so only one WebGL context is ever live ── */
+  .viewer { position:fixed; inset:0; z-index:50; background:#08080a;
+            display:none; flex-direction:column; }
+  .viewer.on { display:flex; }
+  .vbar { display:flex; align-items:center; gap:16px; padding:14px 18px;
+          border-bottom:1px solid var(--line); background:#101013; flex:none; }
+  .vtitle { font-family:'Instrument Serif', Georgia, serif; font-size:17px; }
+  .vspacer { flex:1; }
+  .vbtn { background:none; border:1px solid var(--line); color:var(--dim); cursor:pointer;
+          font:inherit; font-size:11px; letter-spacing:.14em; text-transform:uppercase;
+          padding:8px 14px; border-radius:3px; transition:border-color .25s, color .25s; }
+  .vbtn:hover { border-color:#3a3a42; color:var(--ink); }
+  .viewer iframe { flex:1; width:100%; border:0; display:block; background:#000; }
+
+  @media (max-width:680px) {
+    .wrap { padding:0 18px 80px; }
+    header { padding:56px 0 34px; }
+    .row { grid-template-columns:32px 1fr; gap:14px; padding:24px 2px; }
+    .open { display:none; }
+    .rtitle { font-size:21px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <header>
+    <div class="kicker">Interactive work · 2026</div>
+    <h1>The Lab.<br><em>Things I built to find out if I could.</em></h1>
+    <p class="lede">Five self-contained pieces. Each one runs in the browser with no build step,
+      no framework and no dependencies beyond three.js where it's needed. Click any row to open it
+      full-screen.</p>
+    <a class="back" href="../index.html">← Back to the portfolio</a>
+  </header>
+
+  <div class="list" id="list"></div>
+
+  <footer>
+    Every piece is a single HTML file. To run them locally use
+    <code>npx --yes serve -l 8000</code> from the project folder and open
+    <code>http://localhost:8000/lab/</code> — opening the files directly as
+    <code>file://</code> blocks ES modules, so the three.js pieces come up black.
+  </footer>
+</div>
+
+<div class="viewer" id="viewer">
+  <div class="vbar">
+    <span class="vtitle" id="vtitle"></span>
+    <span class="vspacer"></span>
+    <button class="vbtn" id="vtab">Open in a tab</button>
+    <button class="vbtn" id="vclose">Close · esc</button>
+  </div>
+  <iframe id="vframe" title="Preview" allow="autoplay"></iframe>
+</div>
+
+<script>
+const PIECES = [
+  { t:'Like button with personality', src:'../day-01/index.html',
+    d:'Combos, hold-to-charge, and a hidden customise dock. Export bakes your configuration into a standalone ~5KB widget you can drop anywhere.',
+    tags:['Micro-interaction','Vanilla JS','Export'] },
+
+  { t:'Send a plane', src:'../send-plane/index.html',
+    d:'Write a message and launch it. Planes fly in real 3D — including straight at the lens — through a Milky Way of 17,000 points built from scratch rather than a texture.',
+    tags:['three.js','3D projection','Particles'] },
+
+  { t:'Reaction slingshot', src:'../emoji-bar/index.html',
+    d:'Drag a reaction out of the dock and fling it. Hand-rolled 2D physics: two-pass collision that separates before it resolves impulse, plus restitution and air drag.',
+    tags:['Physics','Interaction','Canvas'] },
+
+
+  { t:'Argent', src:'../glass-bloom/index.html',
+    d:'A glass botanical grown from blended distance fields, lit by narrow strips against a black surround. Five camera presets. The five things that went wrong are documented inside it.',
+    tags:['three.js','Signed distance fields','Materials'] },
+
+
+  { t:'Lumen', src:'../lumen2/index.html',
+    d:'A butterfly as a parametric (u,v) field. Closed-spline silhouette, wing widths measured from it rather than authored, and four independent spring-damper wings that lean toward the cursor and settle.',
+    tags:['three.js','Procedural','Spring physics','950k particles'] },
+];
+
+const list = document.getElementById('list');
+PIECES.forEach((p, i) => {
+  const b = document.createElement('button');
+  b.className = 'row';
+  b.innerHTML =
+    '<span class="num">' + String(i+1).padStart(2,'0') + '</span>' +
+    '<span><span class="rtitle">' + p.t + '</span>' +
+    '<span class="rdesc">' + p.d + '</span>' +
+    '<span class="tags">' + p.tags.map(t => '<span class="tag">'+t+'</span>').join('') + '</span></span>' +
+    '<span class="open">Open<i>→</i></span>';
+  b.addEventListener('click', () => show(i));
+  list.appendChild(b);
+});
+
+const viewer = document.getElementById('viewer');
+const vframe = document.getElementById('vframe');
+const vtitle = document.getElementById('vtitle');
+let current = -1;
+
+/* Mount on open and unmount on close. Several of these run WebGL, and leaving
+   even one context alive behind a closed overlay costs a GPU process. */
+function show(i) {
+  current = i;
+  vtitle.textContent = PIECES[i].t;
+  vframe.src = PIECES[i].src;
+  viewer.classList.add('on');
+  document.body.style.overflow = 'hidden';
+  document.getElementById('vclose').focus();
+}
+function hide() {
+  viewer.classList.remove('on');
+  vframe.src = 'about:blank';
+  document.body.style.overflow = '';
+  if (current >= 0) list.children[current].focus();
+}
+document.getElementById('vclose').addEventListener('click', hide);
+document.getElementById('vtab').addEventListener('click', () => {
+  if (current >= 0) window.open(PIECES[current].src, '_blank', 'noopener');
+});
+addEventListener('keydown', e => { if (e.key === 'Escape' && viewer.classList.contains('on')) hide(); });
+</script>
+</body>
+</html>

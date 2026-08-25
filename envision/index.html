@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sculpture</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; background:#01030c; overflow:hidden; }
+  canvas { display:block; }
+  .fade { position:fixed; inset:0; z-index:9; background:#01030c; pointer-events:none;
+          transition:opacity 2.4s ease .3s; }
+  .fade.out { opacity:0; }
+
+  /* vignette — the corners have to stay effectively black or the field stops
+     reading as matter suspended in a room */
+  .vig { position:fixed; inset:0; z-index:2; pointer-events:none;
+         background:
+           radial-gradient(104% 82% at 47% 44%,
+             rgba(1,3,12,0) 26%, rgba(1,3,12,.62) 68%, rgba(1,3,12,.985) 100%),
+           linear-gradient(to bottom, rgba(1,3,12,.28) 0%, rgba(1,3,12,0) 20%,
+                                      rgba(1,3,12,0) 64%, rgba(1,3,12,.50) 100%); }
+
+</style>
+</head>
+<body>
+<div class="vig"></div>
+<div class="fade" id="fade"></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer }  from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass }      from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass }      from 'three/addons/postprocessing/OutputPass.js';
+
+/* ══════════════════════════════════════════════════════════════════
+   TUNING
+   Everything worth changing lives here.
+══════════════════════════════════════════════════════════════════ */
+const MOBILE = innerWidth < 860 || (navigator.hardwareConcurrency || 8) <= 4;
+
+const CFG = {
+  PARTICLE_COUNT:       MOBILE ? 95000 : 236000,
+  PARTICLE_SIZE:        1.38,     // CSS px at the reference distance
+  PARTICLE_DENSITY:     1.00,
+  PARTICLE_DRIFT:       0.0065,   // microscopic wander; the silhouette must not move
+  PARTICLE_NOISE:       0.0075,   // slow local turbulence, neighbours move together
+  PARTICLE_OPACITY:     1.06,
+
+  MOUSE_RADIUS:         0.78,     // world units — wide against a head ~1.2 tall
+  MOUSE_STRENGTH:       0.048,    // peak displacement. Deliberately tiny.
+  LIGHT_RADIUS:         0.98,     // the invisible flashlight, wider than the push
+  LIGHT_STRENGTH:       0.62,
+  CAMERA_PARALLAX:      0.022,    // ~2%
+
+  LIGHT_INTENSITY:      1.00,
+  ATMOSPHERE_INTENSITY: 1.00,
+  BLOOM_STRENGTH:       0.17,
+
+  SHELL:                0.042,    // thickness of the surface shell, world units
+  GRID:                 MOBILE ? [56, 88, 56] : [74, 116, 74],
+  SEED:                 20260818,
+};
+
+const qs = new URLSearchParams(location.search);
+if (qs.get('n')) CFG.PARTICLE_COUNT = +qs.get('n');
+
+/* ══════════════════════════════════════════════════════════════════
+   RENDERER
+   The composer's buffers are built in DEVICE pixels and sized after
+   every pass is added. EffectComposer takes its working size from the
+   target you hand it but scales its passes by _pixelRatio, so a target
+   measured in CSS pixels renders the whole scene at a quarter of the
+   pixels on a retina display and upscales the result. Particles this
+   small do not survive that.
+══════════════════════════════════════════════════════════════════ */
+const renderer = new THREE.WebGLRenderer({ antialias:false, alpha:false, powerPreference:'high-performance' });
+/* Full device resolution on both tiers. 232k points is ~232k vertices a frame
+   and each one covers one or two pixels, so this is bound by nothing much —
+   capping the ratio would only throw away the sharpness the whole piece is about. */
+const DPR = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(DPR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x01030c, 1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.95;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, innerWidth/innerHeight, 0.1, 100);
+
+/* Three-quarter, slightly above eye line, head running out of the bottom
+   of the frame. Not a portrait — the head is an object in a space. */
+const CAM_BASE = new THREE.Vector3(-1.197, 0.291, 2.718);
+const CAM_AIM  = new THREE.Vector3(0.02, -0.02, 0.05);
+camera.position.copy(CAM_BASE);
+camera.lookAt(CAM_AIM);
+
+/* ══════════════════════════════════════════════════════════════════
+   NOISE — deterministic, so the sculpture is identical every load
+══════════════════════════════════════════════════════════════════ */
+function hash3i(x, y, z) {
+  let h = Math.imul(x|0, 374761393) ^ Math.imul(y|0, 668265263) ^ Math.imul(z|0, 1274126177);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function vnoise(x, y, z) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
+  const ux = fx*fx*(3-2*fx), uy = fy*fy*(3-2*fy), uz = fz*fz*(3-2*fz);
+  const n = (i,j,k) => hash3i(ix+i, iy+j, iz+k);
+  const a = n(0,0,0)*(1-ux) + n(1,0,0)*ux, b = n(0,1,0)*(1-ux) + n(1,1,0)*ux;
+  const c = n(0,0,1)*(1-ux) + n(1,0,1)*ux, d = n(0,1,1)*(1-ux) + n(1,1,1)*ux;
+  return (a*(1-uy) + b*uy)*(1-uz) + (c*(1-uy) + d*uy)*uz;
+}
+function fbm(x, y, z, oct) {
+  let amp = 0.5, frq = 1, sum = 0, nrm = 0;
+  for (let i = 0; i < oct; i++) { sum += amp*vnoise(x*frq, y*frq, z*frq); nrm += amp; amp *= 0.5; frq *= 2.03; }
+  return sum / nrm;
+}
+let _s = CFG.SEED >>> 0;
+const rnd = () => (_s = (Math.imul(_s, 1664525) + 1013904223) >>> 0) / 4294967296;
+
+/* ══════════════════════════════════════════════════════════════════
+   THE FORM, AS A DISTANCE FIELD
+   No model file. A signed distance function of blended ellipsoids.
+   That is not a substitute for a mesh, it is the reason this works: a
+   mesh gives you a surface to scatter dots onto, which reads as a head
+   covered in dots. A field gives a distance at every point in space,
+   so density can be a function of how far you are from the form — and
+   that is what lets the silhouette dissolve into air instead of
+   ending at an outline.
+══════════════════════════════════════════════════════════════════ */
+function sdEll(px,py,pz, cx,cy,cz, rx,ry,rz) {
+  const x = px-cx, y = py-cy, z = pz-cz;
+  const k0 = Math.sqrt((x/rx)**2 + (y/ry)**2 + (z/rz)**2);
+  if (k0 < 1e-6) return -Math.min(rx,ry,rz);
+  const k1 = Math.sqrt((x/(rx*rx))**2 + (y/(ry*ry))**2 + (z/(rz*rz))**2);
+  return k0*(k0-1)/k1;
+}
+function sdCap(px,py,pz, ax,ay,az, bx,by,bz, r) {
+  const p1=px-ax, p2=py-ay, p3=pz-az, b1=bx-ax, b2=by-ay, b3=bz-az;
+  const h = Math.max(0, Math.min(1, (p1*b1+p2*b2+p3*b3)/(b1*b1+b2*b2+b3*b3)));
+  return Math.hypot(p1-b1*h, p2-b2*h, p3-b3*h) - r;
+}
+const smin = (a,b,k) => { const h = Math.max(0, Math.min(1, 0.5 + 0.5*(b-a)/k)); return b + (a-b)*h - k*h*(1-h); };
+const smoothstep = (a, b, t) => { const x = Math.max(0, Math.min(1, (t-a)/(b-a))); return x*x*(3-2*x); };
+const g2 = (v, s) => Math.exp(-(v*v)/s);
+
+/* Smooth and well proportioned, with softly blended features. Legible
+   facial detail in the geometry is a liability — small blend radii turn
+   every feature into a separate lump. The geometry owes a silhouette and
+   clean normals; the density field does all the describing. */
+function headSDF(x, y, z) {
+  let d = sdEll(x,y,z, 0, 0.115,-0.060, 0.565, 0.445, 0.560);                 // cranium
+  d = smin(d, sdEll(x,y,z, 0,-0.080, 0.030, 0.500, 0.420, 0.500), 0.15);      // mid mass
+  d = smin(d, sdEll(x,y,z, 0,-0.300, 0.080, 0.460, 0.290, 0.415), 0.16);      // jaw
+  d = smin(d, sdEll(x,y,z, 0, 0.150, 0.395, 0.360, 0.065, 0.085), 0.12);      // brow
+  d = smin(d, sdEll(x,y,z, 0, 0.000, 0.440, 0.048, 0.145, 0.080), 0.10);      // nose bridge
+  d = smin(d, sdEll(x,y,z, 0,-0.165, 0.480, 0.062, 0.055, 0.070), 0.08);      // nose tip
+  d = smin(d, sdEll(x,y,z, 0.265,-0.060, 0.315, 0.165, 0.130, 0.150), 0.14);  // cheekbones
+  d = smin(d, sdEll(x,y,z,-0.265,-0.060, 0.315, 0.165, 0.130, 0.150), 0.14);
+  d = smin(d, sdEll(x,y,z, 0,-0.470, 0.340, 0.195, 0.140, 0.135), 0.15);      // chin
+  d = smin(d, sdCap(x,y,z, 0,-0.560,-0.070, 0,-1.950,-0.180, 0.272), 0.17);   // neck
+  d = smin(d, sdEll(x,y,z, 0.525,-0.030,-0.050, 0.040, 0.115, 0.085), 0.05);  // ears
+  d = smin(d, sdEll(x,y,z,-0.525,-0.030,-0.050, 0.040, 0.115, 0.085), 0.05);
+  return d;
+}
+
+/* Kept tight on purpose. The grid resolution is fixed, so every unit of box
+   is paid for in cell size — widening this to fit a broad halo made each cell
+   34% coarser and thinned the surface shell from two cells to one and a half,
+   which is enough to soften the whole sculpture. The halo is therefore close
+   in rather than wide. */
+const BB = { x0:-0.82, x1:0.82, y0:-2.10, y1:0.78, z0:-0.82, z1:0.82 };
+const [GX, GY, GZ] = CFG.GRID;
+const grid = new Float32Array(GX*GY*GZ);
+const dx = (BB.x1-BB.x0)/(GX-1), dy = (BB.y1-BB.y0)/(GY-1), dz = (BB.z1-BB.z0)/(GZ-1);
+{
+  let i = 0;
+  for (let k = 0; k < GZ; k++) { const z = BB.z0 + k*dz;
+    for (let j = 0; j < GY; j++) { const y = BB.y0 + j*dy;
+      for (let n = 0; n < GX; n++) grid[i++] = headSDF(BB.x0 + n*dx, y, z);
+    } }
+}
+const gAt = (n,j,k) => grid[(k*GY + j)*GX + n];
+function sdf(x, y, z) {
+  const fx = (x-BB.x0)/dx, fy = (y-BB.y0)/dy, fz = (z-BB.z0)/dz;
+  const n = Math.max(0, Math.min(GX-2, fx|0)), j = Math.max(0, Math.min(GY-2, fy|0)), k = Math.max(0, Math.min(GZ-2, fz|0));
+  const u = fx-n, v = fy-j, w = fz-k;
+  const c00 = gAt(n,j,k)*(1-u)     + gAt(n+1,j,k)*u;
+  const c10 = gAt(n,j+1,k)*(1-u)   + gAt(n+1,j+1,k)*u;
+  const c01 = gAt(n,j,k+1)*(1-u)   + gAt(n+1,j,k+1)*u;
+  const c11 = gAt(n,j+1,k+1)*(1-u) + gAt(n+1,j+1,k+1)*u;
+  return (c00*(1-v) + c10*v)*(1-w) + (c01*(1-v) + c11*v)*w;
+}
+function normalAt(x, y, z) {
+  const e = 0.016;
+  let nx = sdf(x+e,y,z) - sdf(x-e,y,z);
+  let ny = sdf(x,y+e,z) - sdf(x,y-e,z);
+  let nz = sdf(x,y,z+e) - sdf(x,y,z-e);
+  const l = Math.hypot(nx,ny,nz) || 1;
+  return [nx/l, ny/l, nz/l];
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   THE DENSITY FIELD
+   This, and not the geometry, is what makes it read as a presence
+   rather than a dotted mesh. Density is a product of: distance to the
+   surface, which way that surface faces, whether the light reaches it,
+   which part of the face it is, where the voids are, and noise.
+   Nowhere is it uniform.
+══════════════════════════════════════════════════════════════════ */
+const LIGHT = (() => { const v = [-0.88, 0.56, 0.30]; const l = Math.hypot(...v); return v.map(c => c/l); })();
+
+function density(x, y, z, d, nx, ny, nz) {
+  // 1. a shell hugging the surface, thicker inward so the form has volume,
+  //    plus a wide sparse halo so the same material exists around the piece
+  const t = d / CFG.SHELL;
+  // The halo amplitude looks tiny but it is integrated over a band eight times
+  // thicker than the shell, so it spends particles fast. At 0.055 it was taking
+  // roughly a third of a fixed budget and starving the form that budget is for.
+  const shell = Math.exp(-t*t*(d > 0 ? 1.15 : 0.45))
+              + 0.008 * Math.exp(-Math.pow(d/0.24, 2));
+
+  // 2. surfaces turned away barely register. Additive blending across a
+  //    closed shell means the back of the head sums straight through the
+  //    front, and nothing on the face can read while that is true.
+  const front = 0.015 + 0.985*Math.pow(Math.max(0, nz*0.80 - nx*0.18 + ny*0.16), 1.45);
+
+  // 3. the light builds the form. Unlit planes are not merely darker — they
+  //    hold fewer particles, so they dissolve rather than shade.
+  const ndl = Math.max(0, nx*LIGHT[0] + ny*LIGHT[1] + nz*LIGHT[2]);
+  const lit = 0.235 + 0.95*Math.pow(ndl, 1.40);
+
+  // 4. facial-region weighting
+  const central = 0.50 + 0.75*g2(x, 0.30);
+  const fore  = g2(y-0.30, 0.055) * g2(x, 0.16)                 * g2(z-0.36, 0.11);
+  const nose  = g2(y+0.07, 0.045) * g2(x, 0.020)                * g2(z-0.47, 0.035);
+  const cheek = g2(y+0.06, 0.055) * g2(Math.abs(x)-0.27, 0.022) * g2(z-0.33, 0.060);
+  const skull = g2(y-0.36, 0.13)  * g2(z+0.12, 0.42);
+  const brow  = g2(y-0.150, 0.014)* g2(x, 0.13)                 * g2(z-0.40, 0.040);
+  const emph  = 1 + 1.20*fore + 1.60*nose + 0.95*cheek + 0.45*skull + 1.70*brow;
+
+  // 5. THE VOIDS. A face is legible because of where particles are absent.
+  //    Cut as tunnels along the view axis, not as blobs of absence — a blob
+  //    just gets refilled by particles in front of and behind it.
+  const zFront = smoothstep(-0.26, 0.12, z);
+  const eyeL = g2(x-0.180, 0.014) * g2(y-0.055, 0.008) * zFront;
+  const eyeR = g2(x+0.180, 0.014) * g2(y-0.055, 0.008) * zFront;
+  const noseShadow = g2(x-0.105, 0.0035) * g2(y+0.080, 0.022) * zFront;
+  const underLip   = g2(y+0.330, 0.0045) * g2(x, 0.035)       * zFront;
+  const temple     = g2(Math.abs(x)-0.440, 0.010) * g2(y-0.170, 0.035) * zFront;
+  const jawShadow  = g2(y+0.640, 0.016) * g2(x, 0.16) * smoothstep(-0.45, 0.05, z);
+  const voids = 1
+    - 0.96*Math.min(1, eyeL + eyeR)
+    - 0.62*noseShadow
+    - 0.55*underLip
+    - 0.40*temple
+    - 0.72*jawShadow;
+
+  // 6. the boundaries give way: neck downward, crown upward, back rearward
+  const lower = 0.09 + 0.91*smoothstep(-1.62, -0.44, y);
+  const crown = 1 - 0.72*smoothstep(0.24, 0.60, y);
+  const rear  = 0.05 + 0.95*smoothstep(-0.62, 0.30, z);
+
+  return shell * front * lit * central * emph * Math.max(0, voids)
+       * lower * crown * rear * CFG.PARTICLE_DENSITY;
+}
+
+/* draw exactly N particles by inverse transform over a CDF of the cells,
+   rather than throwing away most candidates in rejection sampling */
+const cells = GX*GY*GZ;
+const cdf = new Float32Array(cells);
+{
+  let acc = 0, i = 0;
+  for (let k = 0; k < GZ; k++) { const z = BB.z0 + k*dz;
+    for (let j = 0; j < GY; j++) { const y = BB.y0 + j*dy;
+      for (let n = 0; n < GX; n++, i++) {
+        const x = BB.x0 + n*dx, d = grid[i];
+        let w = 0;
+        if (Math.abs(d) < 0.34) {
+          const nrm = normalAt(x, y, z);
+          w = density(x, y, z, d, nrm[0], nrm[1], nrm[2]);
+        }
+        acc += w; cdf[i] = acc;
+      } } }
+}
+const TOTAL = cdf[cells-1];
+function pickCell(u) {
+  let lo = 0, hi = cells-1; const target = u*TOTAL;
+  while (lo < hi) { const mid = (lo+hi) >> 1; if (cdf[mid] < target) lo = mid+1; else hi = mid; }
+  return lo;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   PARTICLES
+   Positions are final from the first frame. There is no start state,
+   no convergence, nothing to assemble — the sculpture simply exists.
+══════════════════════════════════════════════════════════════════ */
+const N = CFG.PARTICLE_COUNT;
+const aPos    = new Float32Array(N*3);
+const aColor  = new Float32Array(N*3);
+const aBright = new Float32Array(N);
+const aSize   = new Float32Array(N);
+const aSeed   = new Float32Array(N);
+
+const C_SHADOW = [0.035, 0.075, 0.215];   // deep navy
+const C_MID    = [0.105, 0.290, 0.760];   // cobalt
+const C_HIGH   = [0.380, 0.640, 1.000];   // electric blue
+const C_SPEC   = [0.820, 0.910, 1.000];   // near-white blue
+const C_VIOLET = [0.420, 0.310, 0.780];   // ~1 in 30, barely
+
+let made = 0, guard = 0;
+while (made < N && guard < N*40) {
+  guard++;
+  const ci = pickCell(rnd());
+  const n = ci % GX, j = ((ci/GX)|0) % GY, k = (ci/(GX*GY))|0;
+  const x = BB.x0 + (n + rnd() - 0.5)*dx;
+  const y = BB.y0 + (j + rnd() - 0.5)*dy;
+  const z = BB.z0 + (k + rnd() - 0.5)*dz;
+
+  // granularity at a scale far below the grid
+  const clump = fbm(x*5.3, y*5.3, z*5.3, 3);
+  const grain = vnoise(x*26.0, y*26.0, z*26.0);
+  const gran  = Math.pow(Math.max(0, clump), 1.55) * (0.42 + 0.85*grain);
+  if (rnd() > gran*1.28) continue;             // negative space, in three dimensions
+
+  const d = sdf(x, y, z);
+  const [nx, ny, nz] = normalAt(x, y, z);
+  const ndl = Math.max(0, nx*LIGHT[0] + ny*LIGHT[1] + nz*LIGHT[2]);
+  // a hint of rim from behind, which is what separates jaw from neck
+  const rim = Math.pow(1 - Math.max(0, nz*0.55 + ny*0.35 + 0.25), 2.2);
+
+  let lum = 0.085 + 0.98*Math.pow(ndl, 1.38)*CFG.LIGHT_INTENSITY + 0.19*rim;
+  lum *= 0.55 + 0.75*gran;
+  lum *= 1 - 0.50*smoothstep(0.0, 0.34, Math.abs(d));   // off-surface motes are fainter
+
+  const c = [0,0,0];
+  for (let q = 0; q < 3; q++) {
+    let v;
+    if (lum < 0.30)      v = C_SHADOW[q] + (C_MID[q]-C_SHADOW[q]) * (lum/0.30);
+    else if (lum < 0.66) v = C_MID[q]    + (C_HIGH[q]-C_MID[q])   * ((lum-0.30)/0.36);
+    else                 v = C_HIGH[q]   + (C_SPEC[q]-C_HIGH[q])  * Math.min(1,(lum-0.66)/0.34);
+    c[q] = v;
+  }
+  if (rnd() < 0.033) for (let q = 0; q < 3; q++) c[q] = c[q]*0.72 + C_VIOLET[q]*0.28;
+
+  const i3 = made*3;
+  aPos[i3] = x; aPos[i3+1] = y; aPos[i3+2] = z;
+  aColor[i3] = c[0]; aColor[i3+1] = c[1]; aColor[i3+2] = c[2];
+  aBright[made] = Math.min(1.45, lum) * CFG.PARTICLE_OPACITY;
+  aSize[made]   = 0.60 + 0.90*Math.pow(rnd(), 2.2) + 0.28*gran;
+  aSeed[made]   = rnd();
+  made++;
+}
+
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.BufferAttribute(aPos.subarray(0, made*3), 3));
+geo.setAttribute('aColor',   new THREE.BufferAttribute(aColor.subarray(0, made*3), 3));
+geo.setAttribute('aBright',  new THREE.BufferAttribute(aBright.subarray(0, made), 1));
+geo.setAttribute('aSize',    new THREE.BufferAttribute(aSize.subarray(0, made), 1));
+geo.setAttribute('aSeed',    new THREE.BufferAttribute(aSeed.subarray(0, made), 1));
+geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0,-0.5,0), 2.8);
+
+const uni = {
+  uTime:   { value: 0 },
+  uSizePx: { value: CFG.PARTICLE_SIZE },
+  uPR:     { value: DPR },
+  uRef:    { value: 2.95 },
+  uDrift:  { value: CFG.PARTICLE_DRIFT },
+  uNoise:  { value: CFG.PARTICLE_NOISE },
+  uOpacity:{ value: 1.0 },
+  uMouse:  { value: new THREE.Vector3(0, 0, 0) },
+  uMR:     { value: CFG.MOUSE_RADIUS },
+  uMS:     { value: CFG.MOUSE_STRENGTH },
+  uLR:     { value: CFG.LIGHT_RADIUS },
+  uLS:     { value: CFG.LIGHT_STRENGTH },
+  uWake:   { value: 0 },        // rises with cursor speed, decays to nothing
+};
+
+const mat = new THREE.ShaderMaterial({
+  uniforms: uni,
+  transparent: true,
+  depthWrite: false,
+  depthTest: true,
+  blending: THREE.AdditiveBlending,
+  vertexShader: /* glsl */`
+    attribute vec3  aColor;
+    attribute float aBright;
+    attribute float aSize;
+    attribute float aSeed;
+
+    uniform float uTime, uSizePx, uPR, uRef, uDrift, uNoise;
+    uniform vec3  uMouse;
+    uniform float uMR, uMS, uLR, uLS, uWake;
+
+    varying vec3  vColor;
+    varying float vAlpha;
+    varying float vSoft;
+
+    void main() {
+      float s = aSeed;
+      float t = uTime;
+      vec3 base = position;
+
+      // Microscopic wander, plus a slow local turbulence keyed to position so
+      // neighbouring particles move together rather than each doing its own
+      // thing. Both are far too slow to read as a loop.
+      vec3 drift = vec3(
+        sin(t*0.058 + s*39.1),
+        sin(t*0.049 + s*57.3),
+        cos(t*0.044 + s*47.7)
+      ) * uDrift;
+
+      vec3 turb = vec3(
+        sin(base.y*1.9 + t*0.031 + s*6.1),
+        cos(base.z*1.7 + t*0.026 + s*4.3),
+        sin(base.x*2.1 + t*0.029 + s*5.2)
+      ) * uNoise;
+
+      vec3 p = base + drift + turb;
+
+      // THE CURSOR FIELD.
+      // A wide, weak gaussian rather than a hard radius, so there is no edge
+      // to the effect and nothing circular to notice. Depth-weighted: matter
+      // near the lens is pushed more than matter at the back of the volume,
+      // which is what turns the response into parallax instead of a ripple on
+      // a flat sheet.
+      vec3  toM = p - uMouse;
+      float dm  = length(toM);
+      float depthW = 0.30 + 0.70 * smoothstep(-0.85, 0.62, p.z);
+      float push = exp(-(dm*dm) / (uMR*uMR)) * uMS * uWake * depthW;
+      p += (dm > 1e-4 ? toM / dm : vec3(0.0)) * push;
+
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      float dist = -mv.z;
+
+      float ps = uSizePx * aSize * uPR * (uRef / max(dist, 0.001));
+      // below one device pixel, fade rather than shrink — a sub-pixel point
+      // flickers as it crosses the sample grid
+      float sub = clamp(ps, 0.0, 1.0);
+      gl_PointSize = max(ps, 1.0);
+
+      vSoft = smoothstep(2.40, 1.75, dist);
+      float fog = exp(-max(0.0, dist - 2.40) * 0.34);
+
+      // The invisible flashlight. Always on, unlike the push — you find it by
+      // moving over the field, not by being told it is there.
+      float lite = exp(-(dm*dm) / (uLR*uLR)) * uLS * (0.40 + 0.60*depthW);
+
+      // very slow, per-particle brightness breathing
+      float pulse = 0.86 + 0.14 * sin(t*0.043 + s*31.0);
+
+      vColor = mix(aColor, vec3(0.52, 0.76, 1.0), clamp(lite * 0.60, 0.0, 0.62));
+      vAlpha = aBright * sub * fog * pulse * (1.0 + lite * 1.55);
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform float uOpacity;
+    varying vec3  vColor;
+    varying float vAlpha;
+    varying float vSoft;
+
+    void main() {
+      vec2 pc = gl_PointCoord - 0.5;
+      float r2 = dot(pc, pc);
+
+      // sharp core, and a halo so faint it only shows where particles pile up.
+      // The core edge widens a little in the near field — that is the whole
+      // depth-of-field budget.
+      float edge = mix(0.052, 0.135, vSoft);
+      float core = 1.0 - smoothstep(edge*0.55, edge*1.9, r2);
+      float halo = exp(-r2 * 7.5) * 0.14;
+
+      float a = (core + halo) * vAlpha * uOpacity;
+      if (a < 0.0025) discard;
+      gl_FragColor = vec4(vColor, a);
+    }`,
+});
+
+const cloud = new THREE.Points(geo, mat);
+const rig = new THREE.Group();
+rig.add(cloud);
+rig.position.set(0.13, -0.02, 0);
+
+rig.rotation.y = 0.0;          // turn the face slightly off the lens
+scene.add(rig);
+
+/* ══════════════════════════════════════════════════════════════════
+   ENVIRONMENT — stage one: only enough to judge the sculpture against
+══════════════════════════════════════════════════════════════════ */
+{
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(40, 32, 24),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false,
+      uniforms: { uI: { value: CFG.ATMOSPHERE_INTENSITY } },
+      vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+      fragmentShader: `
+        uniform float uI; varying vec3 vP;
+        void main() {
+          vec3 d = normalize(vP);
+          float h = smoothstep(-0.45, 0.85, d.y);
+          // #020615 and barely off it. The corners must stay effectively black
+          // or the particles have nothing to be brighter than.
+          vec3 c = mix(vec3(0.0016,0.0030,0.0090), vec3(0.0030,0.0068,0.0198), h) * uI;
+          float pool = exp(-pow(length(d.xy - vec2(-0.16, 0.13)), 2.0) * 15.0);
+          c += vec3(0.0044, 0.0116, 0.0320) * pool * uI;
+          gl_FragColor = vec4(c, 1.0);
+        }`,
+    })
+  );
+  scene.add(sky);
+}
+
+
+/* ══════════════════════════════════════════════════════════════════
+   ATMOSPHERE
+   Light existing inside a dark physical room, not a gradient pasted
+   behind the subject. Three ingredients, all of them nearly invisible
+   on their own: shafts raking down from the upper left, two very soft
+   pools of haze at different depths, and dust suspended in the air.
+══════════════════════════════════════════════════════════════════ */
+const shafts = [];
+function shaft(w, h, pos, rotZ, colour, intensity, seed) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, h),
+    new THREE.ShaderMaterial({
+      transparent:true, depthWrite:false, depthTest:false,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uT:{ value:0 }, uI:{ value:intensity*CFG.ATMOSPHERE_INTENSITY },
+        uC:{ value:new THREE.Color(colour) }, uS:{ value:seed },
+      },
+      vertexShader:`varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      fragmentShader:`
+        uniform float uT, uI, uS; uniform vec3 uC; varying vec2 vUv;
+        void main(){
+          // a soft band across the width, feathered to nothing at both ends
+          float x = abs(vUv.x - 0.5) * 2.0;
+          float band = exp(-x*x*2.6);
+          float len  = smoothstep(0.0, 0.42, vUv.y) * (1.0 - smoothstep(0.52, 1.0, vUv.y));
+          // barely-there breathing, far too slow to read as an animation
+          float br = 0.86 + 0.14*sin(uT*0.055 + uS*6.28 + vUv.y*2.1);
+          gl_FragColor = vec4(uC * band * len * uI * br, 1.0);
+        }`,
+    })
+  );
+  m.position.set(...pos);
+  m.rotation.z = rotZ;
+  m.renderOrder = -2;
+  scene.add(m); shafts.push(m);
+  return m;
+}
+shaft(1.35, 5.6, [-0.78, 0.35, -1.20], -0.40, 0x5f8fd8, 0.042, 0.10);
+shaft(2.10, 6.2, [-0.10, 0.40, -2.15], -0.34, 0x4a76c4, 0.025, 0.55);
+shaft(0.95, 4.8, [ 1.05, 0.05, -1.65], -0.48, 0x6f9ae0, 0.017, 0.82);
+
+function haze(r, pos, colour, intensity) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(r, r),
+    new THREE.ShaderMaterial({
+      transparent:true, depthWrite:false, depthTest:false,
+      blending: THREE.AdditiveBlending,
+      uniforms: { uI:{ value:intensity*CFG.ATMOSPHERE_INTENSITY }, uC:{ value:new THREE.Color(colour) } },
+      vertexShader:`varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      fragmentShader:`
+        uniform float uI; uniform vec3 uC; varying vec2 vUv;
+        void main(){
+          float d = length(vUv - 0.5) * 2.0;
+          float a = exp(-d*d*2.9) * (1.0 - smoothstep(0.75, 1.0, d));
+          gl_FragColor = vec4(uC * a * uI, 1.0);
+        }`,
+    })
+  );
+  m.position.set(...pos); m.renderOrder = -3; scene.add(m);
+}
+haze(4.4, [-0.28, 0.16, -1.60], 0x2f5da8, 0.048);   // the pool the head sits against
+haze(3.0, [ 0.92,-0.58, -0.95], 0x1e4890, 0.026);   // a second, deeper and cooler
+
+/* ══════════════════════════════════════════════════════════════════
+   POST — restrained. The particles must carry the image, not the glow.
+══════════════════════════════════════════════════════════════════ */
+const bw = Math.round(innerWidth * DPR), bh = Math.round(innerHeight * DPR);
+const rt = new THREE.WebGLRenderTarget(bw, bh, {
+  type: THREE.HalfFloatType,
+  samples: 0,                    // no geometry edges to resolve; points are their own AA
+  colorSpace: THREE.LinearSRGBColorSpace,
+});
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(bw, bh), CFG.BLOOM_STRENGTH, 0.62, 0.94);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+composer.setSize(innerWidth, innerHeight);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+});
+
+/* ══════════════════════════════════════════════════════════════════
+   LOOP
+══════════════════════════════════════════════════════════════════ */
+let mx = 0, my = 0, cx = 0, cy = 0;
+let pxs = 0, pys = 0, speed = 0, wake = 0;
+addEventListener('pointermove', e => {
+  const nx = (e.clientX/innerWidth)*2 - 1, ny = (e.clientY/innerHeight)*2 - 1;
+  speed = Math.min(1, speed + Math.hypot(nx-pxs, ny-pys) * 5.5);
+  pxs = nx; pys = ny; mx = nx; my = ny;
+}, { passive:true });
+
+/* Put the cursor where it actually is in the volume, not on the screen.
+   Unproject through the camera onto a plane cutting the middle of the field,
+   so the influence sphere lives in world space and the same screen motion
+   reaches different particles depending on how deep they sit. */
+const mWorld = new THREE.Vector3();
+const mRay = new THREE.Vector3();
+const MOUSE_PLANE_Z = 0.18;   // a plane through the face, not behind it
+function updateMouseWorld(ease) {
+  mRay.set(mx, -my, 0.5).unproject(camera).sub(camera.position).normalize();
+  const k = (MOUSE_PLANE_Z - camera.position.z) / (mRay.z || -1e-6);
+  mWorld.copy(camera.position).addScaledVector(mRay, k);
+  uni.uMouse.value.lerp(mWorld, ease);       // the field follows lazily
+}
+
+const clock = new THREE.Clock();
+let lastT = 0;
+const tmp = new THREE.Vector3();
+
+function frame() {
+  const t = clock.getElapsedTime();
+  uni.uTime.value = t;
+  for (const sh of shafts) sh.material.uniforms.uT.value = t;
+
+  /* Every easing here is time-based, not per-frame. Per-frame constants make
+     the whole feel of the interaction depend on the refresh rate — the wake
+     that fades in a second at 60fps takes half a minute at 3fps, which is
+     exactly how this shipped the first time. Time constants are in seconds. */
+  const now = clock.getElapsedTime();
+  const dt = Math.min(0.05, now - lastT); lastT = now;
+  const ease = (tc) => 1 - Math.exp(-dt / tc);
+
+  speed *= Math.exp(-dt / 0.11);                     // the impulse itself dies fast
+  wake  += (speed - wake) * ease(speed > wake ? 0.22 : 1.35);
+  uni.uWake.value = wake;
+  updateMouseWorld(ease(0.55));
+
+  cx += (mx*CFG.CAMERA_PARALLAX - cx) * ease(1.10);
+  cy += (-my*CFG.CAMERA_PARALLAX*0.7 - cy) * ease(1.10);
+  tmp.copy(CAM_BASE);
+  tmp.x += cx; tmp.y += cy;
+  camera.position.copy(tmp);
+  camera.lookAt(CAM_AIM);
+
+  composer.render();
+  requestAnimationFrame(frame);
+}
+frame();
+
+requestAnimationFrame(() => document.getElementById('fade').classList.add('out'));
+window.__built = made;
+window.__ready = true;
+</script>
+</body>
+</html>

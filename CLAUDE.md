@@ -1,0 +1,1 @@
+Always read LOG.md at the start of every conversation before doing anything.

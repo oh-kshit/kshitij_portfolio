@@ -1,0 +1,1322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lumen</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; background:#01020a; overflow:hidden; }
+  canvas { display:block; }
+  .vig { position:fixed; inset:0; z-index:2; pointer-events:none;
+         background:radial-gradient(115% 90% at 50% 48%,
+           rgba(1,2,10,0) 30%, rgba(1,2,10,.55) 72%, rgba(1,2,10,.97) 100%); }
+  #hud { position:fixed; left:16px; bottom:14px; z-index:5; pointer-events:none;
+         font:10px/1 ui-monospace,Menlo,monospace; letter-spacing:.16em;
+         text-transform:uppercase; color:rgba(150,180,230,.38); opacity:0;
+         transition:opacity .4s ease; }
+  #hud.on { opacity:1; }
+</style>
+</head>
+<body>
+<div class="vig"></div>
+<div id="hud"></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer }  from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass }      from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass }      from 'three/addons/postprocessing/OutputPass.js';
+
+const MOBILE = innerWidth < 860 || (navigator.hardwareConcurrency || 8) <= 4;
+
+const CFG = {
+  PARTICLE_COUNT:      MOBILE ? 190000 : 620000,   // base volume — distribution unchanged
+  MEMBRANE_COUNT:      MOBILE ?  42000 : 135000,   // translucent secondary wing
+  FILAMENT_COUNT:      MOBILE ?  58000 : 195000,   // flowing silk
+  MEMBRANE_OFFSET:     0.030,    // how far the membrane floats above the base
+  MEMBRANE_OPACITY:    0.42,
+  PARTICLE_SIZE:       0.95,
+  PARTICLE_OPACITY:    0.98,
+  LAYER_BODY:          0.10,     // share of the budget
+  LAYER_MASS:          0.53,
+  LAYER_VEIN:          0.35,
+  EDGE_SOFTNESS:       0.075,    // world units over which the silhouette dies
+  HALO_REACH:          0.26,     // how far the dissolving field carries
+  WING_CUP:            0.135,    // 3D curvature depth
+  ATMOSPHERE_DENSITY:  MOBILE ? 2200 : 5200,
+  ATMOSPHERE_GLOW:     1.00,
+  LIGHT_INTENSITY:     1.00,
+  MOUSE_INFLUENCE:     0.030,
+  CAMERA_PARALLAX:     0.070,
+  WING_MOTION:         1.00,
+  PARTICLE_DRIFT:      0.0040,
+  BLOOM_STRENGTH:      0.26,
+  SDF_RES:             190,
+  SEED:                77113,
+};
+const qs = new URLSearchParams(location.search);
+if (qs.get('n')) CFG.PARTICLE_COUNT = +qs.get('n');
+
+/* Additive blending means luminance scales with particle count, so without
+   this the mobile tier renders dim and any reduced-count test misleads. */
+const TOTAL_COUNT = CFG.PARTICLE_COUNT + CFG.MEMBRANE_COUNT + CFG.FILAMENT_COUNT;
+const REF_COUNT = 950000;
+CFG.PARTICLE_OPACITY *= Math.sqrt(REF_COUNT / TOTAL_COUNT);
+
+let _s = CFG.SEED>>>0;
+const rnd = () => (_s = (Math.imul(_s,1664525)+1013904223)>>>0)/4294967296;
+function hash3i(x,y,z){ let h=Math.imul(x|0,374761393)^Math.imul(y|0,668265263)^Math.imul(z|0,1274126177);
+  h=Math.imul(h^(h>>>13),1274126177); return ((h^(h>>>16))>>>0)/4294967296; }
+function vnoise(x,y,z){
+  const ix=Math.floor(x),iy=Math.floor(y),iz=Math.floor(z);
+  const fx=x-ix,fy=y-iy,fz=z-iz;
+  const ux=fx*fx*(3-2*fx),uy=fy*fy*(3-2*fy),uz=fz*fz*(3-2*fz);
+  const n=(i,j,k)=>hash3i(ix+i,iy+j,iz+k);
+  const a=n(0,0,0)*(1-ux)+n(1,0,0)*ux, b=n(0,1,0)*(1-ux)+n(1,1,0)*ux;
+  const c=n(0,0,1)*(1-ux)+n(1,0,1)*ux, d=n(0,1,1)*(1-ux)+n(1,1,1)*ux;
+  return (a*(1-uy)+b*uy)*(1-uz)+(c*(1-uy)+d*uy)*uz;
+}
+function fbm(x,y,z,o){ let a=0.5,f=1,s=0,n=0; for(let i=0;i<o;i++){s+=a*vnoise(x*f,y*f,z*f);n+=a;a*=0.5;f*=2.03;} return s/n; }
+const smoothstep = (a,b,t)=>{ const x=Math.max(0,Math.min(1,(t-a)/(b-a))); return x*x*(3-2*x); };
+
+/* ══════════════════════════════════════════════════════════════════
+   BUTTERFLY GEOMETRY
+   The previous system parameterised each wing as r = L(theta): a
+   star-shaped domain about the wing root. Every outline such a domain
+   can express is star-convex, so a concave inner edge, a recurved tip
+   or a lobe are not merely hard — they are unrepresentable. Tuning the
+   radii could only ever produce ovals.
+
+   This defines each wing as a CLOSED SPLINE through explicit control
+   points, then builds a signed distance field from it. Concavity comes
+   free, and the SDF is what later lets the silhouette dissolve by
+   density instead of ending at a stroke.
+══════════════════════════════════════════════════════════════════ */
+
+/* Control points are listed anticlockwise in the butterfly's own 2D plane,
+   origin at the thorax, +x right, +y toward the head. Each wing names its
+   landmarks so the silhouette is deterministic and editable by hand. */
+const WING_OUTLINES = {
+  // ── DOMINANT FOREWING. A forewing is a broad rounded triangle, not a leaf:
+  //    a near-straight costa running out to a distinct apex CORNER, a termen
+  //    falling back with a slight concavity, a tornus, then the dorsum home.
+  upperRight: [
+    [ 0.070, -0.060],  // base, lower
+    [ 0.105,  0.175],  // base, upper
+    [ 0.430,  0.430],  // costa — leading edge, gently convex
+    [ 0.860,  0.700],
+    [ 1.290,  0.930],
+    [ 1.630,  1.075],
+    [ 1.815,  1.140],  // APEX — doubled, so the spline cusps into a corner
+    [ 1.812,  1.118],
+    [ 1.755,  0.880],  // termen, slightly concave
+    [ 1.625,  0.590],
+    [ 1.520,  0.310],
+    [ 1.410,  0.040],  // lobe on the outer margin
+    [ 1.215, -0.135],  // TORNUS
+    [ 0.900, -0.205],  // dorsum
+    [ 0.560, -0.190],
+    [ 0.255, -0.120],
+  ],
+  // ── the far forewing: narrower, more elongated, apex pulled higher, and a
+  //    genuinely concave inner edge
+  upperLeft: [
+    [-0.065, -0.055],
+    [-0.095,  0.180],
+    [-0.330,  0.480],
+    [-0.610,  0.800],
+    [-0.870,  1.090],
+    [-1.075,  1.330],
+    [-1.185,  1.505],  // apex, doubled for the same reason
+    [-1.191,  1.482],
+    [-1.245,  1.330],
+    [-1.230,  1.045],
+    [-1.155,  0.755],
+    [-1.040,  0.480],
+    [-0.895,  0.235],
+    [-0.700,  0.030],
+    [-0.455, -0.100],
+    [-0.215, -0.130],
+  ],
+  // ── HINDWING: a fan, with a near-straight abdominal margin and a scalloped
+  //    outer one. Longer and more elegant than its partner.
+  lowerRight: [
+    [ 0.075, -0.150],
+    [ 0.415, -0.235],
+    [ 0.760, -0.375],
+    [ 1.030, -0.590],
+    [ 1.170, -0.870],
+    [ 1.150, -1.105],  // outer margin arc
+    [ 0.995, -1.265],
+    [ 0.815, -1.325],  // first scallop
+    [ 0.670, -1.215],
+    [ 0.575, -1.350],  // second, deeper scallop
+    [ 0.410, -1.280],
+    [ 0.285, -1.020],
+    [ 0.165, -0.665],
+    [ 0.085, -0.345],
+  ],
+  // ── broader, softer, shorter, with one real inward indentation
+  lowerLeft: [
+    [-0.075, -0.150],
+    [-0.375, -0.245],
+    [-0.665, -0.395],
+    [-0.885, -0.610],
+    [-0.985, -0.855],
+    [-0.940, -1.070],
+    [-0.795, -1.185],  // slightly pointed lower tip
+    [-0.625, -1.190],
+    [-0.520, -1.045],
+    [-0.470, -0.900],  // the indentation: a shallow concave sweep inward
+    [-0.520, -0.760],
+    [-0.415, -0.600],
+    [-0.235, -0.390],
+    [-0.110, -0.235],
+  ],
+};
+
+/* closed Catmull-Rom through the control points */
+function closedSpline(pts, samples) {
+  const n = pts.length, out = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
+    const per = Math.max(2, Math.round(samples / n));
+    for (let s = 0; s < per; s++) {
+      const u = s / per, u2 = u*u, u3 = u2*u;
+      out.push([
+        0.5*(2*p1[0] + (-p0[0]+p2[0])*u + (2*p0[0]-5*p1[0]+4*p2[0]-p3[0])*u2 + (-p0[0]+3*p1[0]-3*p2[0]+p3[0])*u3),
+        0.5*(2*p1[1] + (-p0[1]+p2[1])*u + (2*p0[1]-5*p1[1]+4*p2[1]-p3[1])*u2 + (-p0[1]+3*p1[1]-3*p2[1]+p3[1])*u3),
+      ]);
+    }
+  }
+  return out;
+}
+
+/* Signed distance to a closed polyline, sampled into a grid.
+   Negative inside. Winding number decides the sign, so concave regions and
+   the indentation on the lower-left wing are handled correctly. */
+function buildSDF(poly, res, pad) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of poly) { if (x<x0)x0=x; if (y<y0)y0=y; if (x>x1)x1=x; if (y>y1)y1=y; }
+  x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+  const w = res, h = Math.max(8, Math.round(res * (y1-y0) / (x1-x0)));
+  const dx = (x1-x0)/(w-1), dy = (y1-y0)/(h-1);
+  const grid = new Float32Array(w*h);
+  const n = poly.length;
+
+  for (let j = 0; j < h; j++) {
+    const py = y0 + j*dy;
+    for (let i = 0; i < w; i++) {
+      const px = x0 + i*dx;
+      let best = Infinity, inside = false;
+      for (let k = 0; k < n; k++) {
+        const a = poly[k], b = poly[(k+1)%n];
+        const ex = b[0]-a[0], ey = b[1]-a[1];
+        const wx = px-a[0],  wy = py-a[1];
+        const t = Math.max(0, Math.min(1, (wx*ex + wy*ey) / (ex*ex + ey*ey || 1e-9)));
+        const cx = wx - ex*t, cy = wy - ey*t;
+        const d2 = cx*cx + cy*cy;
+        if (d2 < best) best = d2;
+        // crossing test
+        if ((a[1] > py) !== (b[1] > py)) {
+          const xi = a[0] + (py - a[1]) / (b[1] - a[1]) * ex;
+          if (px < xi) inside = !inside;
+        }
+      }
+      grid[j*w+i] = (inside ? -1 : 1) * Math.sqrt(best);
+    }
+  }
+  return { grid, w, h, x0, y0, dx, dy,
+    at(x, y) {
+      const fx = (x-this.x0)/this.dx, fy = (y-this.y0)/this.dy;
+      if (fx < 0 || fy < 0 || fx > this.w-1.001 || fy > this.h-1.001) return 1e3;
+      const i = fx|0, j = fy|0, u = fx-i, v = fy-j;
+      const g = this.grid, W = this.w;
+      return (g[j*W+i]*(1-u) + g[j*W+i+1]*u)*(1-v) + (g[(j+1)*W+i]*(1-u) + g[(j+1)*W+i+1]*u)*v;
+    } };
+}
+
+/* ── VEINS ──────────────────────────────────────────────────────────
+   Cubic Beziers from the attachment out toward the boundary, each with
+   its own curvature, plus branches. Never straight, never evenly spaced,
+   and never drawn: they exist only to carry particles.
+────────────────────────────────────────────────────────────────────── */
+function bez(p0, p1, p2, p3, t) {
+  const it = 1-t, a = it*it*it, b = 3*it*it*t, c = 3*it*t*t, d = t*t*t;
+  return [a*p0[0]+b*p1[0]+c*p2[0]+d*p3[0], a*p0[1]+b*p1[1]+c*p2[1]+d*p3[1]];
+}
+
+function buildVeins(outline, sdf, rootA, rootB, count, rand) {
+  const poly = closedSpline(outline, 260);
+  const veins = [];
+  for (let i = 0; i < count; i++) {
+    // aim at a point on the boundary, biased so veins bunch where the wing
+    // is broad rather than being spread evenly around it
+    const f = (i + 0.5)/count;
+    const idx = Math.floor((f + (rand()-0.5)*0.05) * poly.length) % poly.length;
+    const tip = poly[(idx + poly.length) % poly.length];
+
+    // origin spread along the basal line, with a little jitter
+    const g = Math.min(1, Math.max(0, f*0.85 + (rand()-0.5)*0.25));
+    const root = [rootA[0] + (rootB[0]-rootA[0])*g, rootA[1] + (rootB[1]-rootA[1])*g];
+
+    const dx = tip[0]-root[0], dy = tip[1]-root[1];
+    const len = Math.hypot(dx, dy);
+    const nx = -dy/len, ny = dx/len;                  // normal to the run
+    const bow = (rand()-0.5) * 0.55 * len;            // each vein bows its own way
+    const drop = 0.18 + rand()*0.30;
+
+    const c1 = [root[0] + dx*0.28 + nx*bow*drop,      root[1] + dy*0.28 + ny*bow*drop];
+    const c2 = [root[0] + dx*0.68 + nx*bow,           root[1] + dy*0.68 + ny*bow];
+    // stop short of the boundary by a varying amount so no vein reaches the edge
+    const end = 0.80 + rand()*0.17;
+    const pts = [];
+    const steps = 30;
+    for (let s = 0; s <= steps; s++) {
+      const t = (s/steps) * end;
+      const p = bez(root, c1, c2, tip, t);
+      if (sdf.at(p[0], p[1]) > -0.012) break;          // never leave the wing
+      pts.push([p[0], p[1], s/steps]);
+    }
+    if (pts.length > 6) veins.push({ pts, major: rand() < 0.30 });
+
+    // one branch off roughly half of them
+    if (pts.length > 12 && rand() < 0.55) {
+      const k = 4 + Math.floor(rand()*(pts.length-10));
+      const base = pts[k];
+      const bt = poly[(idx + Math.floor((rand()-0.5)*26) + poly.length) % poly.length];
+      const bdx = bt[0]-base[0], bdy = bt[1]-base[1];
+      const bl = Math.hypot(bdx, bdy);
+      const bn = [-bdy/bl, bdx/bl];
+      const bbow = (rand()-0.5)*0.30*bl;
+      const bc1 = [base[0]+bdx*0.35+bn[0]*bbow*0.4, base[1]+bdy*0.35+bn[1]*bbow*0.4];
+      const bc2 = [base[0]+bdx*0.70+bn[0]*bbow,     base[1]+bdy*0.70+bn[1]*bbow];
+      const bpts = [];
+      const bend = 0.45 + rand()*0.35;
+      for (let s = 0; s <= 18; s++) {
+        const t = (s/18)*bend;
+        const p = bez([base[0],base[1]], bc1, bc2, bt, t);
+        if (sdf.at(p[0], p[1]) > -0.012) break;
+        bpts.push([p[0], p[1], base[2] + (s/18)*0.3]);
+      }
+      if (bpts.length > 4) veins.push({ pts: bpts, major: false, branch: true });
+    }
+  }
+  return veins;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   THE PARAMETRIC FIELD
+   P(u,v) = D(u) + N(u) * v * W(u)
+
+   W(u) is not authored. It is MEASURED: from each point on the spine
+   we march outward along +/-N until the existing signed distance field
+   crosses zero. So |v| = 1 lands exactly on the current silhouette —
+   the outline is preserved by construction, and everything above it
+   (density, flow, colour, energy) can be expressed in (u,v) without
+   ever having to check whether a sample fell outside the wing.
+
+   The two sides are measured independently, so W is asymmetric and the
+   spine does not have to sit on the wing's medial axis.
+══════════════════════════════════════════════════════════════════ */
+const NU = 128;
+
+function marchToBoundary(sdf, px, py, dx, dy, limit) {
+  const step = 0.012;
+  for (let s = step; s <= limit; s += step) {
+    if (sdf.at(px + dx*s, py + dy*s) >= 0) {
+      let a = s - step, b = s;
+      for (let k = 0; k < 18; k++) {
+        const m = (a+b)*0.5;
+        if (sdf.at(px + dx*m, py + dy*m) < 0) a = m; else b = m;
+      }
+      return (a+b)*0.5;
+    }
+  }
+  return limit;
+}
+
+function buildParametric(w) {
+  /* The tip target is NOT simply the furthest outline point. On a forewing
+     that point is the apex, which sits on a corner, so a base-to-apex spine
+     runs along the leading edge and one side measures zero width. Averaging
+     the furthest sixth of the outline gives a target out in the body of the
+     wing instead. */
+  const byDist = w.poly.map(p => [p, Math.hypot(p[0]-w.base[0], p[1]-w.base[1])])
+                       .sort((a,b) => b[1]-a[1]);
+  const take = Math.max(3, Math.round(byDist.length/6));
+  let tx0 = 0, ty0 = 0;
+  for (let i = 0; i < take; i++) { tx0 += byDist[i][0][0]; ty0 += byDist[i][0][1]; }
+  const tip = [tx0/take, ty0/take];
+
+  const ax = tip[0]-w.base[0], ay = tip[1]-w.base[1];
+  const mid = [ w.base[0] + ax*0.5 - ay*w.spineBow, w.base[1] + ay*0.5 + ax*w.spineBow ];
+
+  const D = new Float32Array((NU+1)*2), Nn = new Float32Array((NU+1)*2);
+  const Wp = new Float32Array(NU+1), Wm = new Float32Array(NU+1);
+
+  for (let i = 0; i <= NU; i++) {
+    const u = i/NU, it = 1-u;
+    D[i*2]   = it*it*w.base[0] + 2*it*u*mid[0] + u*u*tip[0];
+    D[i*2+1] = it*it*w.base[1] + 2*it*u*mid[1] + u*u*tip[1];
+  }
+
+  /* Medial relaxation, but over the CURVE rather than over its samples.
+     Relaxing 129 free points is unstable: the tangent is derived from the
+     same points being moved, so the shift direction flips and the spine
+     zigzags. Moving only the Bezier's two free control points keeps the
+     result smooth by construction and converges in a handful of passes. */
+  const spineAt = (mx, my, tX, tY, u, out) => {
+    const it = 1-u;
+    out[0] = it*it*w.base[0] + 2*it*u*mx + u*u*tX;
+    out[1] = it*it*w.base[1] + 2*it*u*my + u*u*tY;
+    let gx = 2*it*(mx-w.base[0]) + 2*u*(tX-mx);
+    let gy = 2*it*(my-w.base[1]) + 2*u*(tY-my);
+    const gl = Math.hypot(gx,gy) || 1;
+    out[2] = -gy/gl; out[3] = gx/gl;      // unit normal
+  };
+
+  let mx = mid[0], my = mid[1], tX = tip[0], tY = tip[1];
+  const probe = [0,0,0,0];
+  for (let pass = 0; pass < 10; pass++) {
+    let accMid = 0, accTip = 0, nMid = 0, nTip = 0, nmx = 0, nmy = 0, ntx = 0, nty = 0;
+    for (let k = 1; k <= 16; k++) {
+      const u = k/17;
+      spineAt(mx, my, tX, tY, u, probe);
+      if (w.sdf.at(probe[0], probe[1]) >= 0) continue;
+      const wp = marchToBoundary(w.sdf, probe[0], probe[1],  probe[2],  probe[3], 1.6);
+      const wm = marchToBoundary(w.sdf, probe[0], probe[1], -probe[2], -probe[3], 1.6);
+      const imbalance = (wp - wm) * 0.5;
+      // a sample's influence is split between the two control points by where
+      // along the curve it sits
+      const wMid = 2*(1-u)*u, wTip = u*u;
+      accMid += imbalance*wMid; nMid += wMid; nmx += probe[2]*wMid; nmy += probe[3]*wMid;
+      accTip += imbalance*wTip; nTip += wTip; ntx += probe[2]*wTip; nty += probe[3]*wTip;
+    }
+    if (nMid > 1e-6) { mx += (nmx/nMid)*(accMid/nMid)*0.55; my += (nmy/nMid)*(accMid/nMid)*0.55; }
+    if (nTip > 1e-6) { tX += (ntx/nTip)*(accTip/nTip)*0.45; tY += (nty/nTip)*(accTip/nTip)*0.45; }
+  }
+  // the relaxed tip can drift past the apex; pull it back inside
+  for (let k = 0; k < 12; k++) {
+    spineAt(mx, my, tX, tY, 1.0, probe);
+    if (w.sdf.at(probe[0], probe[1]) < -0.004) break;
+    tX = tX*0.94 + mx*0.06; tY = tY*0.94 + my*0.06;
+  }
+  for (let i = 0; i <= NU; i++) {
+    spineAt(mx, my, tX, tY, i/NU, probe);
+    D[i*2] = probe[0]; D[i*2+1] = probe[1];
+  }
+
+  // final frame and widths
+  for (let i = 0; i <= NU; i++) {
+    const a = Math.max(0,i-1), b = Math.min(NU,i+1);
+    let tx = D[b*2]-D[a*2], ty = D[b*2+1]-D[a*2+1];
+    const tl = Math.hypot(tx,ty) || 1; tx/=tl; ty/=tl;
+    const nx = -ty, ny = tx;
+    Nn[i*2]=nx; Nn[i*2+1]=ny;
+    const px = D[i*2], py = D[i*2+1];
+    if (w.sdf.at(px,py) >= 0) { Wp[i]=0; Wm[i]=0; continue; }
+    Wp[i] = marchToBoundary(w.sdf, px, py,  nx,  ny, 1.6);
+    Wm[i] = marchToBoundary(w.sdf, px, py, -nx, -ny, 1.6);
+  }
+  Wp[0] *= 0.22; Wm[0] *= 0.22; Wp[NU] *= 0.30; Wm[NU] *= 0.30;
+
+  let reach = 0;
+  for (const p of w.poly) reach = Math.max(reach, Math.hypot(p[0]-w.base[0], p[1]-w.base[1]));
+  return { D, Nn, Wp, Wm, tip, reach };
+}
+
+/* P(u,v) in the wing's 2D plane. |v| = 1 is the silhouette. */
+function paramPoint(pm, u, v, out) {
+  const f = Math.max(0, Math.min(1, u)) * NU;
+  const i = Math.min(NU-1, f|0), s = f-i;
+  const dx = pm.D[i*2]*(1-s)   + pm.D[(i+1)*2]*s;
+  const dy = pm.D[i*2+1]*(1-s) + pm.D[(i+1)*2+1]*s;
+  const nx = pm.Nn[i*2]*(1-s)   + pm.Nn[(i+1)*2]*s;
+  const ny = pm.Nn[i*2+1]*(1-s) + pm.Nn[(i+1)*2+1]*s;
+  const W  = v >= 0 ? (pm.Wp[i]*(1-s) + pm.Wp[i+1]*s)
+                    : (pm.Wm[i]*(1-s) + pm.Wm[i+1]*s);
+  out[0] = dx + nx*v*W;
+  out[1] = dy + ny*v*W;
+  return out;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   PLACEMENT
+   Each wing lives in the shared 2D butterfly plane, then gets its own
+   dihedral about the body axis (pivoting at its base) and a cupped
+   third dimension. The whole insect is then rolled so the body runs
+   bottom-left to top-right, and yawed into a three-quarter view.
+══════════════════════════════════════════════════════════════════ */
+const DEG = Math.PI/180;
+const WINGS = [
+  { key:'upperRight', spineBow:0.16, alpha:0.85, flows:26, side: 1, base:[ 0.09, 0.06], rootA:[0.22, 0.02],  rootB:[0.40, 0.22],
+    veinCount: 34, dihedral:  20*DEG, cup: 1.00, twist: 0.16, veinBias: 0.95 },
+  { key:'upperLeft', spineBow:-0.14, alpha:0.95, flows:23,  side:-1, base:[-0.09, 0.06], rootA:[-0.22, 0.02], rootB:[-0.38, 0.24],
+    veinCount: 30, dihedral: -27*DEG, cup: 0.88, twist: 0.20, veinBias: 0.92 },
+  { key:'lowerRight', spineBow:-0.18, alpha:0.78, flows:20, side: 1, base:[ 0.09,-0.16], rootA:[0.22,-0.26],  rootB:[0.40,-0.46],
+    veinCount: 24, dihedral:  25*DEG, cup: 0.82, twist: 0.13, veinBias: 0.90 },
+  { key:'lowerLeft', spineBow:0.15, alpha:0.82, flows:17,  side:-1, base:[-0.09,-0.16], rootA:[-0.22,-0.26], rootB:[-0.38,-0.46],
+    veinCount: 21, dihedral: -32*DEG, cup: 0.74, twist: 0.15, veinBias: 0.88 },
+];
+
+WINGS.forEach((w, i) => { w.idx = i; });
+for (const w of WINGS) {
+  w.outline = WING_OUTLINES[w.key];
+  w.poly    = closedSpline(w.outline, 300);
+  w.sdf     = buildSDF(w.poly, CFG.SDF_RES, CFG.HALO_REACH + 0.10);
+  w.veins   = buildVeins(w.outline, w.sdf, w.rootA, w.rootB, w.veinCount, rnd);
+  w.pm      = buildParametric(w);
+
+  /* FLOW PATHS.  F_i(u) = P(u, v_i(u)).
+     Expressed in (u,v), so a path cannot leave the wing however it is warped.
+     Paths converge near the thorax and fan outward, each with its own drift,
+     curvature and phase — no two are parallel and none is straight. */
+  w.paths = [];
+  for (let i = 0; i < w.flows; i++) {
+    const f = (i + 0.5)/w.flows;
+    const v0 = (f*2 - 1) * (0.80 + rnd()*0.16);
+    w.paths.push({
+      v0,
+      curve: (rnd()-0.5) * 0.55,       // how much it drifts across the wing
+      phase: rnd()*6.283,
+      wobble: 0.030 + rnd()*0.055,
+      u0: 0.02 + Math.pow(rnd(), 1.6) * 0.22,   // not all start at the root
+      u1: 0.72 + rnd()*0.30,                    // nor end at the tip
+      bright: 0.45 + Math.pow(rnd(), 1.5)*1.05,
+      layer: (rnd()*3|0) - 1,                   // -1 back, 0 surface, +1 front
+    });
+  }
+  // furthest reach from the base, used to normalise the cupping
+  let m = 0; for (const p of w.poly) m = Math.max(m, Math.hypot(p[0]-w.base[0], p[1]-w.base[1]));
+  w.reach = m;
+}
+
+const _v = new THREE.Vector3();
+/* 2D wing-plane point -> 3D world */
+function place(w, x, y, lift, out) {
+  const rx = x - w.base[0], ry = y - w.base[1];
+  const q  = Math.min(1.25, Math.hypot(rx, ry) / w.reach);
+  // cupped section: flat at the root, bellying out mid-span, turning back
+  // down past the middle so the wing is a saddle rather than a dome
+  let z = CFG.WING_CUP * w.cup * (Math.sin(q*Math.PI*0.92) - 0.42*q*q);
+  z += w.twist * q*q * (ry / w.reach);       // trailing edge rolls under
+  z += lift;
+  // dihedral about the body axis, pivoting at the wing base
+  const c = Math.cos(w.dihedral), s = Math.sin(w.dihedral);
+  out.set(w.base[0] + rx*c + z*s, y, -rx*s + z*c);
+  return out;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   THE DENSITY FIELD, IN (u,v)
+      P(particle) = D(u,v) * E(u,v) * S(u,v)
+   Because |v| = 1 is the silhouette by construction, the edge falloff
+   is a pure function of v and needs no distance queries at all.
+══════════════════════════════════════════════════════════════════ */
+const pv = [0,0];
+
+// D — overall wing density: heavy at the root, thinning outward, with large
+//     smooth regions that are simply denser than others
+function fieldD(w, u, v) {
+  const root = 0.62 + 1.20*Math.exp(-u*u*4.2);
+  const body = 0.42 + 0.78*Math.pow(1 - Math.min(1,u), 0.42);
+  const blot = 0.34 + 1.35*Math.pow(fbm(u*2.3 + w.side*4.1, v*1.9, 3.3, 3), 1.45);
+  return root * body * blot * 0.5;
+}
+// E — edge falloff. exp(-k * distance past the boundary) on the outside, and a
+//     gentle thinning just inside it, so there is nowhere a hard transition.
+function fieldE(w, u, v) {
+  const a = Math.abs(v);
+  const inner = 1 - 0.42*smoothstep(0.55, 1.0, a);
+  const outer = a <= 1 ? 1 : Math.exp(-(a-1) * 26.0);
+  const ends  = smoothstep(0.0, 0.10, u) * (1 - 0.72*smoothstep(0.86, 1.06, u));
+  return inner * outer * ends;
+}
+// S — structural flow density, evaluated as the nearest flow path
+function pathV(p, u) {
+  const t = Math.max(0, Math.min(1, (u - p.u0) / Math.max(1e-3, p.u1 - p.u0)));
+  const grow = Math.sin(Math.PI * Math.pow(t, 0.80));
+  return p.v0 * (0.30 + 0.78*grow) + p.curve*t*t + p.wobble*Math.sin(t*4.1 + p.phase);
+}
+
+/* the wing's own W(u) = Wmax * sin(pi*u)^alpha shaping, applied on top of the
+   measured width so each wing tapers differently at its two ends */
+function shapeV(w, u) { return Math.pow(Math.max(1e-4, Math.sin(Math.PI*Math.min(1,u))), w.alpha*0.22) ; }
+
+/* ══════════════════════════════════════════════════════════════════
+   PALETTE — indigo → electric blue → violet → magenta → rose → gold
+══════════════════════════════════════════════════════════════════ */
+const RAMP = [
+  [0.00,[0.055,0.075,0.42]], [0.18,[0.10,0.35,0.95]], [0.38,[0.36,0.30,1.00]],
+  [0.58,[0.78,0.28,0.92]], [0.74,[1.00,0.38,0.62]], [0.88,[1.00,0.62,0.48]],
+  [1.00,[1.00,0.90,0.70]],
+];
+function ramp(u) {
+  u = Math.max(0, Math.min(1, u));
+  let i = 0; while (i < RAMP.length-2 && u > RAMP[i+1][0]) i++;
+  const [ua,ca] = RAMP[i], [ub,cb] = RAMP[i+1];
+  const k = (u-ua)/(ub-ua);
+  return [ca[0]+(cb[0]-ca[0])*k, ca[1]+(cb[1]-ca[1])*k, ca[2]+(cb[2]-ca[2])*k];
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   THE ENERGY FIELD
+   Several scalar sources whose sum drives brightness, so the insect is
+   lit from inside its own structure rather than by a glow behind it.
+══════════════════════════════════════════════════════════════════ */
+const NODES = [];
+for (const w of WINGS) {
+  NODES.push({ x: w.base[0], y: w.base[1], r: 0.30, a: 1.15 });          // wing root
+  for (let i = 0; i < 3; i++) {                                          // structural knots
+    const p = w.paths[(rnd()*w.paths.length)|0];
+    const u = 0.22 + rnd()*0.45;
+    paramPoint(w.pm, u, pathV(p, u), pv);
+    NODES.push({ x: pv[0], y: pv[1], r: 0.11 + rnd()*0.10, a: 0.42 + rnd()*0.50 });
+  }
+}
+function energyAt(x, y) {
+  let L = 1.45*Math.exp(-((x*x)/0.010 + (y-0.02)*(y-0.02)/0.24));        // thorax
+  for (const n of NODES) {
+    const dx = x-n.x, dy = y-n.y;
+    L += n.a * Math.exp(-(dx*dx + dy*dy)/(n.r*n.r));
+  }
+  return L;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   PARTICLES — three scales, three depth layers, one buffer
+══════════════════════════════════════════════════════════════════ */
+const N = CFG.PARTICLE_COUNT;
+const pPos = new Float32Array(N*3), pCol = new Float32Array(N*3);
+const pBr = new Float32Array(N), pSz = new Float32Array(N), pSd = new Float32Array(N);
+/* Per-particle wing identity, normalised root→tip position and lag class.
+   These are what let the deformation happen entirely on the GPU: the CPU
+   integrates four spring states, the vertex shader decides how much of each
+   this particular particle feels. */
+const pWing = new Float32Array(N), pU = new Float32Array(N), pLag = new Float32Array(N);
+const tmp = new THREE.Vector3();
+let made = 0;
+
+function emit(p, col, lum, size, wing = -1, u = 0, lag = 0) {
+  if (made >= N) return;
+  const i3 = made*3;
+  pPos[i3]=p.x; pPos[i3+1]=p.y; pPos[i3+2]=p.z;
+  pCol[i3]=col[0]; pCol[i3+1]=col[1]; pCol[i3+2]=col[2];
+  pBr[made] = Math.min(2.4, lum) * CFG.PARTICLE_OPACITY;
+  pSz[made] = size; pSd[made] = rnd();
+  pWing[made] = wing; pU[made] = u; pLag[made] = lag;
+  made++;
+}
+
+/* scale classes: macro defines the silhouette, meso carries the texture,
+   micro is the granular dust that only resolves close up */
+function scaleClass() {
+  const r = rnd();
+  if (r < 0.20) return { size: 0.86, lum: 1.00, jitter: 1.00 };   // macro  20%
+  if (r < 0.70) return { size: 0.58, lum: 0.78, jitter: 1.25 };   // meso   50%
+  return               { size: 0.38, lum: 0.55, jitter: 1.70 };   // micro  30%
+}
+
+function placeUV(w, u, v, layer, out) {
+  paramPoint(w.pm, u, v, pv);
+  // z: a low-frequency surface term plus the particle's depth layer
+  const zn = (fbm(pv[0]*2.6, pv[1]*2.6, 5.1, 3) - 0.5) * 0.055;
+  place(w, pv[0], pv[1], zn + layer*0.038, out);
+  return out;
+}
+
+/* ── LAYER: wing mass ──
+   Fill to a COUNT, not for a fixed number of iterations. These loops reject
+   samples, so counting iterations under-fills the quota and every particle
+   the layer failed to place ends up handed to whatever runs last — which is
+   how the antennae came to hold a quarter of the budget and blow out. */
+const MASS_TARGET = made + Math.floor(N * CFG.LAYER_MASS);
+for (let guard = 0; made < MASS_TARGET && guard < N*8; guard++) {
+  const w = WINGS[(rnd()*WINGS.length)|0];
+  const u = Math.pow(rnd(), 0.78);
+  const v = (rnd()*2 - 1) * 1.09;
+  const P = fieldD(w,u,v) * fieldE(w,u,v) * shapeV(w,u);
+  if (rnd() > P) continue;
+
+  const sc = scaleClass();
+  const layer = (rnd()*3|0) - 1;
+  placeUV(w, u, v, layer, tmp);
+
+  const L = energyAt(tmp.x, tmp.y);
+  // colour is a field, not a per-particle choice: position, density and energy
+  let cu = 0.06 + 0.52*(1 - Math.min(1,u)) + 0.20*P + 0.26*Math.min(1.4, L)/1.4;
+  cu += (rnd()-0.5)*0.09;
+  let lum = (0.16 + 0.85*P + 0.62*Math.min(1.8, L)) * sc.lum * CFG.LIGHT_INTENSITY;
+  if (rnd() < 0.008) lum *= 3.0;
+  emit(tmp, ramp(cu), lum, sc.size*(0.55 + 0.55*Math.pow(rnd(),2.6)), w.idx, u, 0.12 + 0.30*u);
+}
+
+/* ── LAYER: structural flow ── */
+const FLOW_TARGET = made + Math.floor(N * CFG.LAYER_VEIN);
+const allPaths = [];
+for (const w of WINGS) for (const p of w.paths) allPaths.push({ w, p });
+for (let guard = 0; made < FLOW_TARGET && guard < N*8; guard++) {
+  const { w, p } = allPaths[(rnd()*allPaths.length)|0];
+  const t = Math.pow(rnd(), 0.92);
+  const u = p.u0 + (p.u1 - p.u0)*t;
+  const sc = scaleClass();
+  // scatter across the path, widening as it runs out, so it is a stream of
+  // matter and never a line
+  const sigma = (0.020 + 0.135*Math.pow(t, 1.15)) * sc.jitter;
+  const v = pathV(p, u) + (rnd()+rnd()+rnd()-1.5) * sigma;
+  if (Math.abs(v) > 1.06) continue;
+
+  placeUV(w, u, v, p.layer, tmp);
+  const L = energyAt(tmp.x, tmp.y);
+  let cu = 0.16 + 0.50*(1 - Math.min(1,u)) + 0.30*Math.min(1.4, L)/1.4 + (rnd()-0.5)*0.08;
+  let lum = p.bright * (0.42 + 0.78*Math.pow(1-t, 0.55)) * (0.55 + 0.60*Math.min(1.6,L)) * sc.lum;
+  lum *= 0.62 + 0.75*fbm(tmp.x*8.0, tmp.y*8.0, 4.2, 3);
+  if (rnd() < 0.012) lum *= 2.8;
+  emit(tmp, ramp(cu), lum, sc.size*(0.52 + 0.52*Math.pow(rnd(),2.8)), w.idx, u, 0.20 + 0.40*t);
+}
+
+/* ── LAYER: the core ──
+   Not a body with a silhouette. A curved centreline with a Gaussian radius
+   r(t) = rmax * sin(pi t)^beta, sampled with a falloff rather than a hard
+   surface, so it has no edge to read as an outline and the wings appear to
+   grow out of it. Segmentation is gone: it was the stiffest thing in frame. */
+const CORE_BETA = 0.62, CORE_RMAX = 0.085;
+function coreCentre(t, out) {
+  // a gentle S so the core is never a vertical bar
+  out.set(0.012*Math.sin(t*2.4) - 0.008, 0.40 - t*1.30, 0.020*Math.sin(t*1.7) - 0.006);
+  return out;
+}
+{
+  const CORE_TARGET = made + Math.floor(N * CFG.LAYER_BODY * 0.88);
+  const c = new THREE.Vector3();
+  while (made < CORE_TARGET) {
+    const t = Math.pow(rnd(), 0.80);
+    const rmax = CORE_RMAX * Math.pow(Math.max(1e-4, Math.sin(Math.PI*t)), CORE_BETA);
+    // Gaussian in radius, not uniform in a disc: the core has no boundary,
+    // it just becomes sparse
+    const g = Math.sqrt(-2*Math.log(1-rnd()*0.995)) * 0.42;
+    const r = rmax * g;
+    const th = rnd()*Math.PI*2;
+    coreCentre(t, c);
+    const sc = scaleClass();
+    tmp.set(c.x + Math.cos(th)*r, c.y + Math.sin(th)*r*0.34, c.z + Math.sin(th)*r*0.92);
+    const L = energyAt(tmp.x, tmp.y);
+    // brightest at the thorax, dissolving down the abdomen
+    const thorax = Math.exp(-Math.pow((t-0.20)/0.19, 2));
+    const lum = (0.22 + 0.95*thorax + 0.42*Math.min(1.8,L)) * Math.exp(-g*g*0.55) * sc.lum;
+    emit(tmp, ramp(0.66 + 0.30*thorax - 0.16*t + (rnd()-0.5)*0.10),
+         lum, sc.size*(0.50 + 0.48*Math.pow(rnd(),2.8)));
+  }
+
+  /* the transition. A density field around the thorax that fills the gap
+     between core and wing roots so the two never meet at a seam. */
+  const BRIDGE = Math.floor(N * 0.045);
+  for (let i = 0; i < BRIDGE; i++) {
+    const w = WINGS[(rnd()*WINGS.length)|0];
+    const u = Math.pow(rnd(), 2.6) * 0.30;            // hugging the root
+    const v = (rnd()*2-1) * 0.92;
+    placeUV(w, u, v, (rnd()*3|0)-1, tmp);
+    const d2 = tmp.x*tmp.x + (tmp.y-0.06)*(tmp.y-0.06)*0.55 + tmp.z*tmp.z;
+    const field = Math.exp(-d2/0.085);                // D(x,y,z) = exp(-d^2/sigma^2)
+    if (rnd() > field*1.25) continue;
+    const sc = scaleClass();
+    const L = energyAt(tmp.x, tmp.y);
+    emit(tmp, ramp(0.60 + 0.32*field + (rnd()-0.5)*0.10),
+         (0.30 + 1.05*field + 0.40*Math.min(1.8,L)) * sc.lum,
+         sc.size*(0.50 + 0.46*Math.pow(rnd(),2.8)), w.idx, u, 0.10);
+  }
+
+  // antennae — a small explicit allocation
+  const ANT_TARGET = Math.min(N, made + Math.floor(N * 0.011));
+  while (made < ANT_TARGET) {
+    const side = rnd() < 0.5 ? 1 : -1;
+    const u = Math.pow(rnd(), 0.80);
+    const club = Math.exp(-Math.pow((u-0.93)/0.09, 2));
+    const sp = (0.005+0.018*u+0.028*club)*Math.pow(rnd(),0.4);
+    const ph = rnd()*Math.PI*2;
+    const sc = scaleClass();
+    tmp.set(side*(0.03+0.36*Math.pow(u,1.3)) + Math.cos(ph)*sp,
+            0.42 + 0.52*Math.pow(u,0.8) - 0.06*u*u + Math.sin(ph)*sp,
+            0.03 + 0.20*Math.pow(u,1.5) + (rnd()-0.5)*sp);
+    emit(tmp, ramp(0.70+0.26*u), (0.20+0.34*club+0.22*(1-u))*sc.lum, sc.size*(0.5+0.42*Math.pow(rnd(),2.8)));
+  }
+}
+
+/* any remainder goes back to the wings, never to the last layer that ran */
+for (let guard = 0; made < N && guard < N*8; guard++) {
+  const w = WINGS[(rnd()*WINGS.length)|0];
+  const u = Math.pow(rnd(), 0.78), v = (rnd()*2-1)*1.09;
+  const P = fieldD(w,u,v) * fieldE(w,u,v) * shapeV(w,u);
+  if (rnd() > P) continue;
+  const sc = scaleClass();
+  placeUV(w, u, v, (rnd()*3|0)-1, tmp);
+  const L = energyAt(tmp.x, tmp.y);
+  let cu = 0.06 + 0.52*(1-Math.min(1,u)) + 0.20*P + 0.26*Math.min(1.4,L)/1.4 + (rnd()-0.5)*0.09;
+  emit(tmp, ramp(cu), (0.16 + 0.85*P + 0.62*Math.min(1.8,L))*sc.lum*CFG.LIGHT_INTENSITY,
+       sc.size*(0.55+0.55*Math.pow(rnd(),2.6)), w.idx, u, 0.12 + 0.30*u);
+}
+
+
+/* ══════════════════════════════════════════════════════════════════
+   LAYER: TRANSLUCENT MEMBRANE
+   The same parametric surface, floated a little toward the viewer along
+   the wing normal. It is never a surface in the renderer — only a very
+   fine, very faint particle population whose visibility is a function of
+   (u,v), heaviest at the root and gone by the tip. The offset is what
+   creates parallax against the base volume when the camera moves.
+══════════════════════════════════════════════════════════════════ */
+const mPos = new Float32Array(CFG.MEMBRANE_COUNT*3), mCol = new Float32Array(CFG.MEMBRANE_COUNT*3);
+const mBr = new Float32Array(CFG.MEMBRANE_COUNT), mSz = new Float32Array(CFG.MEMBRANE_COUNT);
+const mSd = new Float32Array(CFG.MEMBRANE_COUNT);
+const mWing = new Float32Array(CFG.MEMBRANE_COUNT), mU = new Float32Array(CFG.MEMBRANE_COUNT), mLag = new Float32Array(CFG.MEMBRANE_COUNT);
+let mMade = 0;
+for (let guard = 0; mMade < CFG.MEMBRANE_COUNT && guard < CFG.MEMBRANE_COUNT*10; guard++) {
+  const w = WINGS[(rnd()*WINGS.length)|0];
+  const u = Math.pow(rnd(), 0.62);
+  const v = (rnd()*2-1) * 1.02;
+  // opacity(u,v) = base * falloff(u) * localDensity(u,v)
+  const falloff = Math.pow(1 - Math.min(1, u), 1.45);
+  const local   = 0.30 + 1.30*Math.pow(fbm(u*3.1 + w.side*7.3, v*2.6, 9.1, 3), 1.8);
+  const P = fieldE(w,u,v) * falloff * local;
+  if (rnd() > P*0.95) continue;
+
+  placeUV(w, u, v, 0, tmp);
+  // float it toward the viewer along the wing's own normal, which after the
+  // dihedral is mostly +z in wing space
+  const nz = CFG.MEMBRANE_OFFSET * (0.75 + 0.5*rnd());
+  tmp.z += nz * Math.cos(w.dihedral);
+  tmp.x += nz * Math.sin(w.dihedral) * (w.side > 0 ? 1 : -1);
+
+  const L = energyAt(tmp.x, tmp.y);
+  // violet / soft magenta, cooler and paler than the base beneath it
+  const cu = 0.40 + 0.24*(1-Math.min(1,u)) + 0.14*Math.min(1.4,L)/1.4 + (rnd()-0.5)*0.10;
+  const i3 = mMade*3, c = ramp(cu);
+  mPos[i3]=tmp.x; mPos[i3+1]=tmp.y; mPos[i3+2]=tmp.z;
+  mCol[i3]=c[0]*0.86+0.14; mCol[i3+1]=c[1]*0.86+0.10; mCol[i3+2]=c[2]*0.90+0.10;
+  mBr[mMade] = (0.10 + 0.62*P + 0.30*Math.min(1.6,L)) * CFG.MEMBRANE_OPACITY * CFG.PARTICLE_OPACITY;
+  mSz[mMade] = 0.34 + 0.30*Math.pow(rnd(), 3.0);
+  mSd[mMade] = rnd();
+  mWing[mMade] = w.idx; mU[mMade] = u; mLag[mMade] = 0.26 + 0.42*u;
+  mMade++;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   LAYER: FLOWING FILAMENTS
+      F(t) = P(t, v0) + A sin(pi t + phi) N(t) + B sin(2 pi t + phi2) N(t)
+
+   Written in the wing's own coordinates: adding a multiple of N is the
+   same as adding to v scaled by W, so the two sine terms go straight into
+   v and the curve cannot leave the wing however it is warped. Three
+   families — major, secondary and micro traces — and every one of them
+   ends by dissolving into particles rather than stopping.
+══════════════════════════════════════════════════════════════════ */
+const fPos = new Float32Array(CFG.FILAMENT_COUNT*3), fCol = new Float32Array(CFG.FILAMENT_COUNT*3);
+const fBr = new Float32Array(CFG.FILAMENT_COUNT), fSz = new Float32Array(CFG.FILAMENT_COUNT);
+const fSd = new Float32Array(CFG.FILAMENT_COUNT);
+const fWing = new Float32Array(CFG.FILAMENT_COUNT), fU = new Float32Array(CFG.FILAMENT_COUNT), fLag = new Float32Array(CFG.FILAMENT_COUNT);
+let fMade = 0;
+
+const FAMILIES = [];
+for (const w of WINGS) {
+  const spec = [
+    { n: 7,  A:0.13, B:0.055, bright:1.35, width:0.030, share:0.30, alpha:1.05 },  // major
+    { n: 30, A:0.10, B:0.045, bright:0.62, width:0.024, share:0.44, alpha:1.30 },  // secondary
+    { n: 190,A:0.07, B:0.035, bright:0.26, width:0.017, share:0.26, alpha:1.65 },  // micro traces
+  ];
+  for (const sp of spec) {
+    for (let i = 0; i < sp.n; i++) {
+      const f = (i + 0.5)/sp.n;
+      FAMILIES.push({
+        w,
+        // deliberately uneven: a jittered power spacing, never a regular fan
+        v0: (Math.pow(f, 0.86 + rnd()*0.30)*2 - 1) * (0.72 + rnd()*0.26),
+        A: sp.A * (0.5 + rnd()), B: sp.B * (0.4 + rnd()*1.2),
+        phi: rnd()*6.283, phi2: rnd()*6.283,
+        t0: 0.015 + Math.pow(rnd(),1.8)*0.16,
+        t1: 0.62 + rnd()*0.40,
+        bright: sp.bright * (0.55 + Math.pow(rnd(),1.4)*0.95),
+        width: sp.width, alpha: sp.alpha,
+        share: sp.share / sp.n,
+        z: (rnd()*2 - 1) * 0.042,          // in front of, inside, or behind
+      });
+    }
+  }
+}
+let shareSum = 0; for (const f of FAMILIES) shareSum += f.share;
+
+for (let guard = 0; fMade < CFG.FILAMENT_COUNT && guard < CFG.FILAMENT_COUNT*6; guard++) {
+  // pick a filament in proportion to its family's share
+  let pick = rnd()*shareSum, F = FAMILIES[0];
+  for (const f of FAMILIES) { pick -= f.share; if (pick <= 0) { F = f; break; } }
+  const w = F.w;
+
+  const t = Math.pow(rnd(), 0.88);
+  const u = F.t0 + (F.t1 - F.t0)*t;
+  // the two smooth curvature terms, in v-space
+  const grow = Math.sin(Math.PI * Math.pow(t, 0.82));
+  let v = F.v0*(0.28 + 0.80*grow)
+        + F.A*Math.sin(Math.PI*t + F.phi)
+        + F.B*Math.sin(2*Math.PI*t + F.phi2);
+
+  // D(t) = sin(pi t)^alpha, with noise so no two read the same
+  let D = Math.pow(Math.max(0, Math.sin(Math.PI*Math.min(1,t*0.92+0.04))), F.alpha);
+  D *= 0.80 + 0.20*fbm(t*9.0 + F.phi, F.v0*4.0, 2.2, 2);
+  if (rnd() > D) continue;
+
+  // the thread widens and thins as it runs out, dissolving into dust
+  const sigma = F.width * (0.35 + 2.6*Math.pow(t, 1.6));
+  v += (rnd()+rnd()+rnd()-1.5) * sigma * 2.2;
+  if (Math.abs(v) > 1.04) continue;
+
+  placeUV(w, u, v, 0, tmp);
+  tmp.z += F.z + (rnd()-0.5)*0.012;
+
+  const L = energyAt(tmp.x, tmp.y);
+  // blue-white, with champagne only where the energy field is high
+  let cu = 0.30 + 0.22*(1-Math.min(1,t)) + 0.34*Math.min(1.5,L)/1.5;
+  if (rnd() < 0.05) cu = Math.min(1, cu + 0.30);           // occasional highlight
+  cu += (rnd()-0.5)*0.07;
+  const c = ramp(cu);
+  const pale = 0.30 + 0.45*(1-t);                          // filaments run pale
+  const lum = F.bright * D * (0.45 + 0.85*Math.min(1.7, L)) * (0.55 + 0.75*rnd());
+
+  const i3 = fMade*3;
+  fPos[i3]=tmp.x; fPos[i3+1]=tmp.y; fPos[i3+2]=tmp.z;
+  fCol[i3]=c[0]*(1-pale)+pale*0.90; fCol[i3+1]=c[1]*(1-pale)+pale*0.94; fCol[i3+2]=c[2]*(1-pale)+pale;
+  fBr[fMade] = Math.min(2.2, lum) * CFG.PARTICLE_OPACITY;
+  fSz[fMade] = 0.30 + 0.34*Math.pow(rnd(), 3.2) + (rnd()<0.012 ? 0.55 : 0);
+  fSd[fMade] = rnd();
+  // filaments trail the most, and their tips trail more than their roots
+  fWing[fMade] = w.idx; fU[fMade] = u; fLag[fMade] = 0.42 + 0.52*t;
+  fMade++;
+}
+
+function scrub(a){ let b=0; for(let i=0;i<a.length;i++) if(!Number.isFinite(a[i])){a[i]=0;b++;} return b; }
+const scrubbed = scrub(pPos)+scrub(pCol)+scrub(pBr)+scrub(pSz)+scrub(pSd)
+  + scrub(mPos)+scrub(mCol)+scrub(mBr)+scrub(mSz)+scrub(mSd)
+  + scrub(fPos)+scrub(fCol)+scrub(fBr)+scrub(fSz)+scrub(fSd)
+  + scrub(pWing)+scrub(pU)+scrub(pLag)+scrub(mWing)+scrub(mU)+scrub(mLag)+scrub(fWing)+scrub(fU)+scrub(fLag);
+
+/* ══════════════════════════════════════════════════════════════════
+   RENDERER
+   Composer buffers in DEVICE pixels, sized after every pass is added:
+   EffectComposer scales its passes by _pixelRatio but takes its working
+   size from the target it is handed, so a target measured in CSS pixels
+   renders the scene at a quarter resolution and upscales the result.
+══════════════════════════════════════════════════════════════════ */
+const renderer = new THREE.WebGLRenderer({ antialias:false, alpha:false, powerPreference:'high-performance' });
+const DPR = Math.min(devicePixelRatio, 2);
+renderer.setPixelRatio(DPR);
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x01020a, 1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene  = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(33, innerWidth/innerHeight, 0.1, 100);
+const CAM_BASE = new THREE.Vector3(1.10, 0.38, 6.15);
+const CAM_AIM  = new THREE.Vector3(-0.06, 0.06, 0.00);
+camera.position.copy(CAM_BASE);
+camera.lookAt(CAM_AIM);
+
+/* ══════════════════════════════════════════════════════════════════
+   THE WING PHYSICS
+   Four independent spring-damper systems, one per wing, each holding a
+   small rotation vector. The cursor does not move the butterfly — it
+   disturbs a field, and each wing computes its own target from how much
+   of that disturbance reaches it.
+══════════════════════════════════════════════════════════════════ */
+const WING_ROOTS = WINGS.map(w => new THREE.Vector3(w.base[0], w.base[1], 0));
+const WING_NORMS = WINGS.map(w => new THREE.Vector3(
+  Math.sin(w.dihedral) * (w.side > 0 ? 1 : -1), 0.16, Math.cos(w.dihedral)).normalize());
+const WING_NOW  = [0,1,2,3].map(() => new THREE.Vector3());
+const WING_PAST = [0,1,2,3].map(() => new THREE.Vector3());
+
+const wingState = WINGS.map((w, i) => ({
+  pos: new THREE.Vector3(), vel: new THREE.Vector3(),
+  // the two sides breathe out of phase so the pair never reads as mechanical
+  phase: (w.side > 0 ? 0.0 : 1.9) + (w.key.startsWith('lower') ? 0.85 : 0.0),
+  // hindwings are lighter and answer faster than forewings
+  spring: w.key.startsWith('lower') ? 26.0 : 19.0,
+  damping: w.key.startsWith('lower') ? 6.4 : 5.6,
+}));
+
+/* a short ring of past states, so the shader can be handed a delayed pose */
+const HIST = 26;                       // ~430ms of history at 60fps
+const hist = Array.from({length: HIST}, () => [0,1,2,3].map(() => new THREE.Vector3()));
+let histAt = 0;
+
+const MAX_PITCH = 0.30, MAX_YAW = 0.26, MAX_TWIST = 0.15;
+const SIGMA = 1.35;
+const tmpF = new THREE.Vector3();
+
+function stepWings(dt, mouseWorld, mouseSpeed, wake) {
+  for (let i = 0; i < WINGS.length; i++) {
+    const w = WINGS[i], st = wingState[i];
+    const root = WING_ROOTS[i];
+
+    // I(d) = exp(-d^2 / 2 sigma^2). No radius, no cutoff — the influence just
+    // fades, so nothing snaps as the cursor crosses a boundary.
+    tmpF.copy(mouseWorld).sub(root);
+    const d2 = tmpF.lengthSq();
+    const I = Math.exp(-d2 / (2*SIGMA*SIGMA));
+
+    // asymmetry: the wing the cursor is on responds more, its partner
+    // counterbalances rather than mirroring
+    const sameSide = (tmpF.x >= 0) === (w.side > 0);
+    const bias = sameSide ? 1.0 : 0.55;
+
+    // faster movement disturbs more air
+    const vGain = 0.55 + 1.35 * Math.min(1, mouseSpeed * 3.4);
+
+    const k = I * bias * vGain * (0.35 + 0.85*wake);
+    let tx = -tmpF.y * MAX_PITCH * k;
+    let ty =  tmpF.x * MAX_YAW   * k;
+    let tz =  tmpF.x * MAX_TWIST * k * w.side;
+
+    // the resting rhythm: open, settle, relax, open. Never a flap.
+    const br = Math.sin(TIME*0.24 + st.phase) * 0.5 + Math.sin(TIME*0.11 + st.phase*1.7) * 0.28;
+    tx += br * 0.055;
+    tz += br * 0.030 * w.side;
+
+    // spring-damper. Overshoot is the point: it is what gives the wing weight.
+    const ax = st.spring*(tx - st.pos.x) - st.damping*st.vel.x;
+    const ay = st.spring*(ty - st.pos.y) - st.damping*st.vel.y;
+    const az = st.spring*(tz - st.pos.z) - st.damping*st.vel.z;
+    st.vel.x += ax*dt; st.vel.y += ay*dt; st.vel.z += az*dt;
+    st.pos.x += st.vel.x*dt; st.pos.y += st.vel.y*dt; st.pos.z += st.vel.z*dt;
+
+    WING_NOW[i].copy(st.pos);
+    hist[histAt][i].copy(st.pos);
+  }
+  // read the delayed pose ~140ms back
+  const back = (histAt - 9 + HIST) % HIST;
+  for (let i = 0; i < 4; i++) WING_PAST[i].copy(hist[back][i]);
+  histAt = (histAt + 1) % HIST;
+}
+let TIME = 0;
+
+const shared = {
+  uTime:{value:0}, uMouse:{value:new THREE.Vector3(9,9,9)},
+  uMR:{value:1.25}, uMS:{value:CFG.MOUSE_INFLUENCE}, uWake:{value:0},
+};
+
+const PARTICLE_VS = /* glsl */`
+  attribute vec3 aColor; attribute float aBright, aSize, aSeed, aWing, aU, aLag;
+  uniform float uTime, uSizePx, uPR, uRef, uDrift, uMR, uMS, uWake;
+  uniform vec3 uMouse;
+  /* Four wings, each a small rotation vector (an angular velocity in the
+     small-angle sense) integrated on the CPU by a spring-damper. NOW is this
+     frame's state; PAST is the state from ~140ms ago. A particle blends
+     between them by its own lag, which is how tips trail behind roots and
+     filaments trail behind everything without needing per-particle state. */
+  uniform vec3 uWingRoot[4];
+  uniform vec3 uWingNow[4];
+  uniform vec3 uWingPast[4];
+  uniform vec3 uWingNorm[4];
+  uniform float uFlutter;
+  varying vec3 vC; varying float vA;
+  void main(){
+    float s = aSeed, t = uTime;
+    /* A low-frequency vector field rather than per-particle randomness, so
+       neighbours move together and the silhouette never breathes apart. */
+    vec3 q = position;
+    vec3 V = vec3(
+      sin(q.y*1.7 + t*0.19) + 0.6*cos(q.z*2.3 - t*0.13),
+      sin(q.z*1.9 - t*0.16) + 0.6*cos(q.x*2.1 + t*0.11),
+      sin(q.x*1.5 + t*0.14) + 0.6*cos(q.y*2.7 - t*0.10)
+    );
+    vec3 p = position + V * uDrift + vec3(0.0, sin(t*0.33 + s*0.7)*0.0016, 0.0);
+
+    if (aWing >= 0.0) {
+      int wi = int(aWing + 0.5);
+      vec3 root = uWingRoot[wi];
+      vec3 om   = mix(uWingNow[wi], uWingPast[wi], aLag);
+
+      /* The wing is a flexible membrane, not a rigid card: the root barely
+         moves, the tip moves most. Two weights multiplied — a smoothstep that
+         pins the first 5% and a power curve that biases everything outward. */
+      float wgt = smoothstep(0.05, 1.0, aU) * pow(aU, 1.8);
+      vec3 d = p - root;
+      p = root + d + cross(om * wgt, d);   // small-angle rotation about the root
+
+      /* Flutter: three low-frequency oscillations at unrelated rates, so it
+         never resolves into a beat. Amplitude falls to nothing at the root. */
+      float fl = 0.0125 * sin(t*0.62 + aU*2.3 + uWingNorm[wi].y*3.1)
+               + 0.0062 * sin(t*0.97 + aU*4.1 + float(wi)*1.7)
+               + 0.0031 * sin(t*1.53 + aU*6.7 + s*0.9);
+      p += uWingNorm[wi] * fl * pow(aU, 1.5) * uFlutter;
+    }
+
+    /* Localised force with a spring-shaped settle. The displacement is a pure
+       function of where the cursor is now, so particles return on their own as
+       the wake decays; the second term gives that return a slight overshoot so
+       it reads as elastic rather than as a fade. */
+    vec3 r = p - uMouse;
+    float dm = length(r);
+    float near = exp(-(dm*dm)/(uMR*uMR)) * uWake;
+    float settle = 1.0 + 0.22*sin(uWake*9.0 + s*6.283);
+    p += normalize(r + vec3(1e-5)) * near * uMS * settle;
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    float dist = -mv.z;
+    float ps = uSizePx * aSize * uPR * (uRef / max(dist, 0.001));
+    float sub = clamp(ps, 0.0, 1.0);      // fade below a pixel, never shrink
+    gl_PointSize = max(ps, 1.0);
+    float fog = exp(-max(0.0, dist - 5.6) * 0.18);
+    float pulse = 0.88 + 0.12*sin(t*0.5 + s*31.0);
+    vC = mix(aColor, vec3(1.0,0.96,0.92), near*0.40);
+    vA = aBright * sub * fog * pulse * (1.0 + near*1.5);
+    gl_Position = projectionMatrix * mv;
+  }`;
+const PARTICLE_FS = /* glsl */`
+  precision highp float;
+  varying vec3 vC; varying float vA;
+  void main(){
+    vec2 pc = gl_PointCoord - 0.5;
+    float r2 = dot(pc, pc);
+    float core = 1.0 - smoothstep(0.030, 0.098, r2);   // sharp core
+    float halo = exp(-r2*8.0) * 0.13;                  // barely-there surround
+    float a = (core + halo) * vA;
+    if (a < 0.003) discard;
+    gl_FragColor = vec4(vC, a);
+  }`;
+/* Each layer owns its mouse uniforms rather than sharing them, which is what
+   lets the layers answer the cursor at different rates: the base volume is
+   nearly immovable, the membrane floats, the filaments trail, and the air
+   moves most. `lag` is the time constant of that layer's own pursuit of the
+   cursor, in seconds. */
+const LAYERS = [];
+function pointsMat(o = {}) {
+  const uni = {
+    uTime: shared.uTime,
+    uMouse:{ value: new THREE.Vector3(9,9,9) },
+    uMR:   { value: o.mr ?? 1.25 },
+    uMS:   { value: (o.ms ?? 1.0) * CFG.MOUSE_INFLUENCE },
+    uWake: { value: 0 },
+    uSizePx:{ value: CFG.PARTICLE_SIZE * (o.sizeScale ?? 1) },
+    uPR:   { value: DPR },
+    uRef:  { value: 6.2 },
+    uDrift:{ value: CFG.PARTICLE_DRIFT * (o.driftScale ?? 1) },
+    uWingRoot: { value: WING_ROOTS },
+    uWingNorm: { value: WING_NORMS },
+    uWingNow:  { value: WING_NOW },
+    uWingPast: { value: WING_PAST },
+    uFlutter:  { value: o.flutter ?? 1.0 },
+  };
+  const m = new THREE.ShaderMaterial({
+    uniforms: uni, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
+    vertexShader: PARTICLE_VS, fragmentShader: PARTICLE_FS,
+  });
+  LAYERS.push({ uni, lag: o.lag ?? 0.5, wakeLag: o.wakeLag ?? 1.0 });
+  return m;
+}
+
+const pgeo = new THREE.BufferGeometry();
+pgeo.setAttribute('position', new THREE.BufferAttribute(pPos.subarray(0,made*3),3));
+pgeo.setAttribute('aColor',   new THREE.BufferAttribute(pCol.subarray(0,made*3),3));
+pgeo.setAttribute('aBright',  new THREE.BufferAttribute(pBr.subarray(0,made),1));
+pgeo.setAttribute('aSize',    new THREE.BufferAttribute(pSz.subarray(0,made),1));
+pgeo.setAttribute('aSeed',    new THREE.BufferAttribute(pSd.subarray(0,made),1));
+pgeo.setAttribute('aWing',    new THREE.BufferAttribute(pWing.subarray(0,made),1));
+pgeo.setAttribute('aU',       new THREE.BufferAttribute(pU.subarray(0,made),1));
+pgeo.setAttribute('aLag',     new THREE.BufferAttribute(pLag.subarray(0,made),1));
+const motes = new THREE.Points(pgeo, pointsMat({ ms: 0.55, mr: 1.10, lag: 0.85, wakeLag: 1.5 }));
+
+/* the two new populations, each its own Points object and nothing more */
+function makePoints(pos, col, br, sz, sd, wg, uu, lg, n, opts) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0,n*3),3));
+  g.setAttribute('aColor',   new THREE.BufferAttribute(col.subarray(0,n*3),3));
+  g.setAttribute('aBright',  new THREE.BufferAttribute(br.subarray(0,n),1));
+  g.setAttribute('aSize',    new THREE.BufferAttribute(sz.subarray(0,n),1));
+  g.setAttribute('aSeed',    new THREE.BufferAttribute(sd.subarray(0,n),1));
+  g.setAttribute('aWing',    new THREE.BufferAttribute(wg.subarray(0,n),1));
+  g.setAttribute('aU',       new THREE.BufferAttribute(uu.subarray(0,n),1));
+  g.setAttribute('aLag',     new THREE.BufferAttribute(lg.subarray(0,n),1));
+  return new THREE.Points(g, pointsMat(opts));
+}
+const membrane  = makePoints(mPos, mCol, mBr, mSz, mSd, mWing, mU, mLag, mMade,
+  { ms: 1.35, mr: 1.35, lag: 0.34, wakeLag: 0.9, sizeScale: 0.92, driftScale: 1.6, flutter: 1.25 });
+const filaments = makePoints(fPos, fCol, fBr, fSz, fSd, fWing, fU, fLag, fMade,
+  { ms: 0.85, mr: 1.25, lag: 1.25, wakeLag: 2.1, sizeScale: 0.88, driftScale: 1.2, flutter: 1.55 });
+
+const insect = new THREE.Group();
+insect.add(motes, membrane, filaments);
+// three-quarter turn, and a roll so the body runs bottom-left to top-right
+insect.rotation.set(0.05, -0.24, 0.22);
+scene.add(insect);
+
+/* ── DEBUG GEOMETRY. Built once, hidden by default, cycled with D. The
+      final render contains none of it. ── */
+const dbgSil = new THREE.Group(), dbgVein = new THREE.Group();
+{
+  const mk = (pts, col) => {
+    const a = [];
+    for (let i = 0; i < pts.length-1; i++) { a.push(pts[i].x,pts[i].y,pts[i].z, pts[i+1].x,pts[i+1].y,pts[i+1].z); }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(a,3));
+    return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: col, transparent:true, opacity:0.85 }));
+  };
+  for (const w of WINGS) {
+    const loop = w.poly.map(p => place(w, p[0], p[1], 0, new THREE.Vector3()).clone());
+    loop.push(loop[0]);
+    dbgSil.add(mk(loop, 0x6ec8ff));
+    for (const pth of w.paths) {
+      const pts = [];
+      for (let i = 0; i <= 40; i++) {
+        const u = pth.u0 + (pth.u1 - pth.u0)*(i/40);
+        pts.push(placeUV(w, u, pathV(pth, u), pth.layer, new THREE.Vector3()).clone());
+      }
+      dbgVein.add(mk(pts, pth.bright > 1.0 ? 0xffc46a : 0x8a7ad8));
+    }
+    // and the spine, so the parametric frame is visible too
+    {
+      const sp = [];
+      for (let i = 0; i <= 50; i++) sp.push(placeUV(w, i/50, 0, 0, new THREE.Vector3()).clone());
+      dbgVein.add(mk(sp, 0x50e0b0));
+    }
+  }
+  dbgSil.visible = dbgVein.visible = false;
+  insect.add(dbgSil, dbgVein);
+}
+let dbgMode = 0;   // 0 particles · 1 silhouette · 2 veins
+const hud = document.getElementById('hud');
+addEventListener('keydown', e => {
+  if (e.key !== 'd' && e.key !== 'D') return;
+  dbgMode = (dbgMode + 1) % 3;
+  motes.visible = membrane.visible = filaments.visible = dbgMode === 0;
+  dbgSil.visible  = dbgMode === 1;
+  dbgVein.visible = dbgMode === 2;
+  hud.textContent = ['particle mode','silhouette mode','vein mode'][dbgMode];
+  hud.classList.toggle('on', dbgMode !== 0);
+});
+
+/* ── atmosphere: dust the insect lights, and the light it spills ── */
+{
+  const A = CFG.ATMOSPHERE_DENSITY;
+  const ap=new Float32Array(A*3), ac=new Float32Array(A*3);
+  const ab=new Float32Array(A), asz=new Float32Array(A), asd=new Float32Array(A);
+  for (let i=0;i<A;i++){
+    const r=1.5+Math.pow(rnd(),0.6)*5.2, th=rnd()*Math.PI*2, ph=Math.acos(2*rnd()-1);
+    const x=r*Math.sin(ph)*Math.cos(th), y=r*Math.cos(ph)*0.62, z=r*Math.sin(ph)*Math.sin(th);
+    const near=Math.exp(-Math.pow(Math.hypot(x,y,z)/2.7,2));
+    const c=ramp(0.15 + 0.75*rnd());
+    ap[i*3]=x; ap[i*3+1]=y; ap[i*3+2]=z;
+    ac[i*3]=c[0]; ac[i*3+1]=c[1]; ac[i*3+2]=c[2];
+    ab[i]=(0.04+0.50*near*near)*(0.25+rnd()*0.9)*CFG.ATMOSPHERE_GLOW;
+    asz[i]=0.5+1.0*Math.pow(rnd(),2.0); asd[i]=rnd();
+  }
+  const ag=new THREE.BufferGeometry();
+  ag.setAttribute('position',new THREE.BufferAttribute(ap,3));
+  ag.setAttribute('aColor',new THREE.BufferAttribute(ac,3));
+  ag.setAttribute('aBright',new THREE.BufferAttribute(ab,1));
+  ag.setAttribute('aSize',new THREE.BufferAttribute(asz,1));
+  ag.setAttribute('aSeed',new THREE.BufferAttribute(asd,1));
+  const aNeg = new Float32Array(A).fill(-1), aZero = new Float32Array(A);
+  ag.setAttribute('aWing', new THREE.BufferAttribute(aNeg,1));
+  ag.setAttribute('aU',    new THREE.BufferAttribute(aZero,1));
+  ag.setAttribute('aLag',  new THREE.BufferAttribute(aZero,1));
+  const air=new THREE.Points(ag, pointsMat({ ms: 2.2, mr: 1.7, lag: 0.16, wakeLag: 0.55, driftScale: 3.2 }));
+  air.frustumCulled=false; scene.add(air);
+
+  const s=256, cv=document.createElement('canvas'); cv.width=cv.height=s;
+  const x2=cv.getContext('2d');
+  const g=x2.createRadialGradient(s/2,s/2,0,s/2,s/2,s/2);
+  g.addColorStop(0,'rgba(255,200,150,0.5)'); g.addColorStop(0.35,'rgba(255,140,90,0.14)');
+  g.addColorStop(1,'rgba(255,120,80,0)');
+  x2.fillStyle=g; x2.fillRect(0,0,s,s);
+  const tex=new THREE.CanvasTexture(cv);
+  const mk=(sc,pos,op,col)=>{ const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,transparent:true,
+    depthWrite:false,blending:THREE.AdditiveBlending,opacity:op*CFG.ATMOSPHERE_GLOW,color:new THREE.Color(col)}));
+    sp.scale.setScalar(sc); sp.position.set(...pos); scene.add(sp); };
+  mk(2.6,[ 0.10, 0.16,-0.22],0.18,0xff9a5c);
+  mk(1.7,[ 0.72, 0.62,-0.05],0.11,0xd06cc8);
+  mk(1.5,[-0.58,-0.34,-0.08],0.10,0x5fb4e8);
+}
+
+/* ── post ── */
+const bw=Math.round(innerWidth*DPR), bh=Math.round(innerHeight*DPR);
+const rt=new THREE.WebGLRenderTarget(bw,bh,{type:THREE.HalfFloatType,samples:0,colorSpace:THREE.LinearSRGBColorSpace});
+const composer=new EffectComposer(renderer,rt);
+composer.addPass(new RenderPass(scene,camera));
+const bloom=new UnrealBloomPass(new THREE.Vector2(bw,bh),CFG.BLOOM_STRENGTH,0.55,0.72);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+composer.setSize(innerWidth,innerHeight);
+
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight); composer.setSize(innerWidth,innerHeight);
+});
+
+/* ── loop. Interaction deliberately unchanged this pass. ── */
+let mx=0,my=0,cx=0,cy=0,rx=0,ry=0,px=0,py=0,speed=0,wake=0,lastT=0;
+let rawSpeed = 0;
+addEventListener('pointermove',e=>{
+  const nx=(e.clientX/innerWidth)*2-1, ny=(e.clientY/innerHeight)*2-1;
+  const step = Math.hypot(nx-px, ny-py);
+  speed = Math.min(1, speed + step*5.0);
+  rawSpeed = Math.min(1.5, rawSpeed + step*3.0);   // drives how hard the wings answer
+  px=nx; py=ny; mx=nx; my=ny;
+},{passive:true});
+
+/* the camera is a spring too, so it settles rather than easing to a stop */
+const camS = { x:0, y:0, vx:0, vy:0 };
+const mRay=new THREE.Vector3(), mWorld=new THREE.Vector3();
+const clock=new THREE.Clock();
+
+function frame(){
+  const t=clock.getElapsedTime();
+  const dt=Math.min(0.05,t-lastT); lastT=t;
+  const ease=tc=>1-Math.exp(-dt/tc);
+  shared.uTime.value=t;
+  speed*=Math.exp(-dt/0.12);
+  wake+=(speed-wake)*ease(speed>wake?0.20:1.30);
+
+  mRay.set(mx,-my,0.5).unproject(camera).sub(camera.position).normalize();
+  const k=(0-camera.position.z)/(mRay.z||-1e-6);
+  mWorld.copy(camera.position).addScaledVector(mRay,k);
+  /* Spring-shaped pursuit, per layer. Everything returns to its procedural
+     position on its own, because the displacement is a pure function of where
+     that layer thinks the cursor is — and each layer thinks something slightly
+     different, which is what makes the object feel like it has thickness. */
+  for (const L of LAYERS) {
+    L.uni.uMouse.value.lerp(mWorld, ease(L.lag));
+    L.uni.uWake.value += (wake - L.uni.uWake.value) * ease(L.wakeLag*0.45);
+  }
+  rawSpeed *= Math.exp(-dt/0.16);
+  TIME = t;
+  stepWings(dt, mWorld, rawSpeed, wake);
+
+  // the body itself barely reacts — it is the wings that answer
+  rx+=((-my*0.018)-rx)*ease(2.2);
+  ry+=(( mx*0.024)-ry)*ease(2.2);
+  insect.rotation.x=0.05+rx+Math.sin(t*0.21)*0.006*CFG.WING_MOTION;
+  insect.rotation.y=-0.24+ry+Math.sin(t*0.17)*0.010*CFG.WING_MOTION;
+  insect.position.y=Math.sin(t*0.33)*0.026*CFG.WING_MOTION;
+  const ctx = mx*CFG.CAMERA_PARALLAX, cty = -my*CFG.CAMERA_PARALLAX*0.62;
+  camS.vx += (14.0*(ctx-camS.x) - 5.2*camS.vx) * dt;
+  camS.vy += (14.0*(cty-camS.y) - 5.2*camS.vy) * dt;
+  camS.x += camS.vx*dt; camS.y += camS.vy*dt;
+  camera.position.set(CAM_BASE.x+camS.x, CAM_BASE.y+camS.y, CAM_BASE.z);
+  camera.lookAt(CAM_AIM);
+  composer.render();
+  requestAnimationFrame(frame);
+}
+frame();
+window.__built=made; window.__scrubbed=scrubbed;
+window.__ready=true;
+</script>
+</body>
+</html>

@@ -1,0 +1,1239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kshitij — AI Creative</title>
+<meta name="description" content="An AI creative portfolio. Images, videos, tools, agents and interactions — all made by directing AI.">
+<meta name="theme-color" content="#161616">
+<link rel="canonical" href="/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Kshitij — AI Creative">
+<meta property="og:description" content="Images, videos, tools, agents and interactions — all made by directing AI.">
+<meta property="og:image" content="assets/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Kshitij — AI Creative">
+<meta name="twitter:description" content="Images, videos, tools, agents and interactions — all made by directing AI.">
+<meta name="twitter:image" content="assets/og.jpg">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23161616'/><text x='16' y='23' font-size='20' font-family='Georgia,serif' fill='%23fff' text-anchor='middle'>K</text></svg>">
+<link rel="preconnect" href="https://kshitij2uber.framer.website" crossorigin>
+<link rel="dns-prefetch" href="https://kshitij2uber.framer.website">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+<!-- Frame 1 of the sequence, doubling as the poster. The page is never blank,
+     and it's one of your own frames — nothing derived, nothing duplicated. -->
+<link rel="preload" as="image" href="ezgif-508b692ec4cdf7b9-jpg/ezgif-frame-001.jpg" fetchpriority="high">
+
+<!-- Pick the hero tier BEFORE first paint, so the scroll track is never resized
+     afterwards (resizing it mid-scroll would cause a visible jump).
+       full  — all 278 frames, scroll-scrubbed            (desktop)
+       lite  — every 4th frame (70), scrub still works    (small screens, save-data, 2g)
+       still — frame 1 only, no motion at all             (prefers-reduced-motion) -->
+<script>
+(function () {
+  var c = navigator.connection || {};
+  var slow = c.saveData === true || /(^|-)2g$/.test(c.effectiveType || '');
+  var still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var small = matchMedia('(max-width: 900px)').matches;
+  document.documentElement.dataset.hero = still ? 'still' : (small || slow ? 'lite' : 'full');
+})();
+</script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --bg: #161616;
+    --cell: #1f1f1f;
+    --canvas: #0e0e0e;
+    --text: #ffffff;
+    --muted: #9b9b9b;
+    --dim: #6b6b6b;
+    --line: rgba(255,255,255,0.08);
+    --blue: #2b4bf2;
+  }
+
+  html { scroll-behavior: auto; }
+
+  body {
+    background: var(--bg);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ============ nav ============ */
+  nav {
+    position: fixed;
+    top: 0; left: 0; right: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 18px 28px;
+    z-index: 50;
+    mix-blend-mode: difference;
+  }
+  .logo { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+  .nav-links { display: flex; gap: 24px; font-size: 13px; font-weight: 500; }
+  .nav-links a { color: var(--muted); text-decoration: none; transition: color 0.2s; }
+  .nav-links a:hover { color: var(--text); }
+
+  /* ============ mode toggle (Manual skills <-> AI-directed) ============ */
+  .mode-toggle {
+    position: fixed;
+    top: 16px;
+    right: 28px;
+    z-index: 200;
+    text-decoration: none;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    padding: 6px 12px;
+    cursor: pointer;
+    font-family: inherit;
+    -webkit-tap-highlight-color: transparent;
+    transition: border-color 0.2s, background 0.2s;
+  }
+  .mode-toggle:hover { border-color: rgba(255,255,255,0.22); background: rgba(255,255,255,0.09); }
+
+  .mode-label {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--dim);
+    transition: color 0.25s;
+  }
+  .mode-label.on { color: var(--text); }
+
+  .mode-track {
+    position: relative;
+    width: 34px;
+    height: 18px;
+    border-radius: 99px;
+    background: var(--blue);
+    flex-shrink: 0;
+  }
+  .mode-knob {
+    position: absolute;
+    top: 2px; left: 18px;
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: #fff;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+  }
+  .mode-toggle.off .mode-knob { transform: translateX(-16px); }
+  .mode-toggle.off .mode-track { background: var(--dim); }
+  .mode-toggle.off .mode-label.off { color: var(--text); }
+  .mode-toggle.off .mode-label.on { color: var(--dim); }
+
+  /* ============ camera shutter (iris diaphragm) ============ */
+  .mode-flash {
+    position: fixed;
+    inset: 0;
+    z-index: 150;
+    pointer-events: none;
+    visibility: hidden;
+  }
+  .mode-flash.closing,
+  .mode-flash.opening { visibility: visible; }
+
+  .mode-flash svg { width: 100%; height: 100%; display: block; }
+
+  .iris {
+    transform-box: view-box;
+    transform-origin: 50px 50px;
+    transform: scale(3);
+  }
+  /* closing: blades sweep in and rotate, like a real diaphragm */
+  .mode-flash.closing .iris {
+    animation: irisClose 0.42s cubic-bezier(0.55, 0, 0.35, 1) forwards;
+  }
+  /* opening: continues rotating the same direction — never rewinds */
+  .mode-flash.opening .iris {
+    animation: irisOpen 0.72s cubic-bezier(0.16, 0.8, 0.3, 1) forwards;
+  }
+  @keyframes irisClose {
+    0%   { transform: scale(3)    rotate(0deg); }
+    82%  { transform: scale(0.06) rotate(26deg); }
+    100% { transform: scale(0)    rotate(30deg); }   /* the click */
+  }
+  @keyframes irisOpen {
+    0%   { transform: scale(0)    rotate(30deg); }
+    100% { transform: scale(3)    rotate(60deg); }
+  }
+
+  .iris-edge {
+    fill: none;
+    stroke: rgba(255,255,255,0.35);
+    stroke-width: 0.4;
+    vector-effect: non-scaling-stroke;
+  }
+
+  @media (max-width: 560px) {
+    .mode-toggle { top: auto; bottom: 16px; right: 16px; }
+  }
+
+  /* ============ hero: scroll-scrubbed frame sequence ============
+     Your original 750vh full-bleed scrubbed hero, unchanged in design.
+     Only the mechanism underneath is different — see the JS for why. */
+  .hero-track { height: 750vh; position: relative; }
+  [data-hero="lite"]  .hero-track { height: 400vh; }
+  [data-hero="still"] .hero-track { height: 100vh; }
+
+  .hero {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    background: #000;
+  }
+
+  .stage { position: absolute; inset: 0; }
+
+  .layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  /* the canvas sits over frame 1, which has already painted, so the swap to the
+     scrubbed sequence is invisible */
+  #heroCanvas { opacity: 0; transition: opacity 0.4s ease; }
+  #heroCanvas.show { opacity: 1; }
+
+  /* flat black overlay — dims brightness without touching sharpness */
+  .shade {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    background: #000;
+    opacity: 0.25;   /* tune me: 0.15 subtle · 0.25 balanced · 0.4 moody */
+    pointer-events: none;
+  }
+
+  .scroll-cue {
+    position: absolute;
+    bottom: 28px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--dim);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .scroll-cue::after {
+    content: '';
+    width: 1px;
+    height: 36px;
+    background: linear-gradient(var(--dim), transparent);
+    animation: cue 1.8s ease-in-out infinite;
+  }
+  @keyframes cue {
+    0%, 100% { transform: scaleY(0.5); opacity: 0.4; }
+    50% { transform: scaleY(1); opacity: 1; }
+  }
+
+  /* ============ section heads ============ */
+  .sect-head {
+    max-width: 1560px;
+    margin: 0 auto;
+    padding: clamp(64px, 9vw, 120px) 28px clamp(28px, 4vw, 48px);
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .sect-head h2 {
+    font-family: 'Instrument Serif', Georgia, serif;
+    font-weight: 400;
+    font-size: clamp(32px, 4.5vw, 52px);
+  }
+  .sect-head h2 em { font-style: italic; }
+  .sect-head span { font-size: 13px; color: var(--dim); font-weight: 500; }
+
+  /* ============ filter rail ============ */
+  .rail {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: rgba(22,22,22,0.82);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-bottom: 1px solid var(--line);
+  }
+  .rail-inner {
+    max-width: 1560px;
+    margin: 0 auto;
+    display: flex;
+    gap: 8px;
+    padding: 14px 28px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .rail-inner::-webkit-scrollbar { display: none; }
+
+  .fchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 16px;
+    border-radius: 99px;
+    border: 1px solid var(--line);
+    background: var(--cell);
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 0.2s, border-color 0.2s, background 0.2s;
+  }
+  .fchip:hover { color: var(--text); border-color: rgba(255,255,255,0.24); }
+  .fchip.active { background: var(--text); color: #000; border-color: var(--text); }
+  .fchip i {
+    font-style: normal;
+    font-size: 11px;
+    opacity: 0.55;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ============ the board ============
+     NOT CSS columns. `column-count` fills column 1 top-to-bottom before starting
+     column 2 — so with 12 pieces across 4 columns, pieces 1-3 stack at far left
+     and piece 12 lands bottom-right. Reading order and visual order diverge, and
+     "newest first" stops meaning anything.
+
+     Instead: real columns in the DOM, each piece appended to whichever column is
+     currently SHORTEST. Order is preserved as you read down the page, heights
+     stay balanced, and because every ratio is declared in the data we can do the
+     whole thing without measuring the DOM once — no layout thrash, no reflow. */
+  .board {
+    max-width: 1560px;
+    margin: 0 auto;
+    padding: 24px 20px 80px;
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+  }
+  .bcol {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .pin {
+    position: relative;
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    overflow: hidden;
+    background: var(--canvas);
+    cursor: zoom-in;
+    opacity: 0;
+    transform: translateY(18px);
+    transition: opacity 0.6s cubic-bezier(0.22,1,0.36,1), transform 0.6s cubic-bezier(0.22,1,0.36,1);
+  }
+  .pin:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 3px;
+  }
+  .pin.in { opacity: 1; transform: none; }
+  .pin::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.07);
+    pointer-events: none;
+    transition: box-shadow 0.25s;
+  }
+  .pin:hover::after { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.3); }
+
+  .pin media, .pin img, .pin video, .pin iframe {
+    display: block;
+    width: 100%;
+    border: 0;
+    background: var(--canvas);
+  }
+  .pin .media-wrap {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+    transition: transform 0.5s cubic-bezier(0.22,1,0.36,1);
+  }
+  .pin:hover .media-wrap { transform: scale(1.04); }
+
+  /* live iframe pins scale a virtual desktop viewport into the column */
+  .pin .live-holder {
+    position: relative;
+    width: 100%;
+    overflow: hidden;
+    background-size: cover;
+    background-position: center;
+  }
+  .pin .live-holder iframe {
+    position: absolute;
+    top: 0; left: 0;
+    width: 1280px;
+    height: 800px;
+    transform-origin: 0 0;
+    pointer-events: none;
+  }
+
+  .pin .info {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    padding: 16px 14px 12px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px;
+    background: linear-gradient(transparent, rgba(0,0,0,0.85));
+    opacity: 0;
+    transform: translateY(6px);
+    transition: opacity 0.25s, transform 0.25s;
+    pointer-events: none;
+  }
+  .pin:hover .info,
+  .pin:focus-visible .info { opacity: 1; transform: none; }
+  .pin .ptitle { font-size: 13px; font-weight: 600; line-height: 1.3; }
+  .pin .ptag {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .pin .badge {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    height: 22px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: rgba(0,0,0,0.6);
+    backdrop-filter: blur(8px);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #fff;
+    opacity: 0;
+    transition: opacity 0.25s;
+  }
+  .pin:hover .badge,
+  .pin:focus-visible .badge { opacity: 1; }
+  .pin .badge.live { background: var(--blue); opacity: 1; }
+
+  /* Touch devices have no hover, so every title and badge was permanently
+     invisible on phones — the board was a wall of unlabelled images. Show them. */
+  @media (hover: none) {
+    .pin .info { opacity: 1; transform: none; }
+    .pin .badge { opacity: 1; }
+    .pin .media-wrap { transform: none !important; }
+  }
+
+  .board-empty {
+    flex: 1;
+    padding: 80px 24px;
+    text-align: center;
+    color: var(--dim);
+    font-size: 14px;
+  }
+  .board-empty em {
+    font-family: 'Instrument Serif', serif;
+    font-style: italic;
+    font-size: 20px;
+    color: var(--muted);
+    display: block;
+    margin-bottom: 8px;
+  }
+
+  /* ============ lightbox ============ */
+  .lb {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(0,0,0,0.94);
+    backdrop-filter: blur(8px);
+    display: grid;
+    place-items: center;
+    padding: 4vh 4vw;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s;
+  }
+  .lb.open { opacity: 1; pointer-events: auto; }
+  .lb-stage { max-width: 100%; max-height: 88vh; position: relative; }
+  .lb-stage > * { max-width: 100%; max-height: 88vh; display: block; border: 0; }
+  .lb-stage iframe { width: min(1280px, 92vw); height: min(800px, 82vh); background: #000; }
+  .lb-meta {
+    margin-top: 14px;
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .lb-meta b { color: var(--text); font-weight: 600; }
+  .lb-close {
+    position: fixed;
+    top: 20px; right: 24px;
+    width: 40px; height: 40px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: border-color 0.2s, background 0.2s;
+  }
+  .lb-close:hover { background: rgba(255,255,255,0.08); border-color: rgba(255,255,255,0.3); }
+  .lb-close svg { width: 16px; height: 16px; }
+  .lb-nav {
+    position: fixed;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 44px; height: 64px;
+    border: none;
+    background: rgba(255,255,255,0.06);
+    color: #fff;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    transition: background 0.2s;
+  }
+  .lb-nav:hover { background: rgba(255,255,255,0.16); }
+  .lb-nav.prev { left: 12px; }
+  .lb-nav.next { right: 12px; }
+  .lb-nav svg { width: 18px; height: 18px; }
+
+  /* ============ footer / contact ============ */
+  footer {
+    max-width: 1560px;
+    margin: 0 auto;
+    padding: clamp(80px, 12vw, 160px) 28px;
+    text-align: center;
+  }
+  footer h2 {
+    font-family: 'Instrument Serif', Georgia, serif;
+    font-weight: 400;
+    font-size: clamp(36px, 6vw, 72px);
+    line-height: 1.1;
+  }
+  footer h2 em { font-style: italic; }
+  footer p { margin-top: 18px; font-size: 14px; color: var(--muted); }
+  .contact-btn {
+    display: inline-block;
+    margin-top: 32px;
+    padding: 14px 32px;
+    background: var(--text);
+    color: #000;
+    font-size: 14px;
+    font-weight: 600;
+    text-decoration: none;
+    border-radius: 99px;
+    transition: transform 0.2s, background 0.2s;
+  }
+  .contact-btn:hover { transform: translateY(-2px); background: var(--blue); color: #fff; }
+  .foot-meta {
+    display: flex;
+    justify-content: space-between;
+    padding: 0 28px 28px;
+    max-width: 1560px;
+    margin: 48px auto 0;
+    font-size: 12px;
+    color: var(--dim);
+    font-weight: 500;
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <span class="logo">Kshitij</span>
+  <div class="nav-links">
+    <a href="#work">Work</a>
+    <a href="lab/index.html">Lab</a>
+    <a href="#contact">Contact</a>
+  </div>
+</nav>
+
+<!-- mode toggle: fixed outside <nav> so nav's mix-blend-mode:difference doesn't touch it -->
+<a class="mode-toggle" id="modeToggle" href="https://kshitij2uber.framer.website/?mode=manual"
+   aria-label="Switch to manual-skills portfolio">
+  <span class="mode-label off">Manual</span>
+  <span class="mode-track"><span class="mode-knob"></span></span>
+  <span class="mode-label on">AI</span>
+</a>
+<div class="mode-flash" id="modeFlash" aria-hidden="true">
+  <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <mask id="irisMask" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+        <rect x="0" y="0" width="100" height="100" fill="#fff"/>
+        <!-- six-bladed aperture opening -->
+        <polygon class="iris" fill="#000"
+          points="50,20 76,35 76,65 50,80 24,65 24,35"/>
+      </mask>
+    </defs>
+    <rect x="0" y="0" width="100" height="100" fill="#000" mask="url(#irisMask)"/>
+    <polygon class="iris iris-edge" points="50,20 76,35 76,65 50,80 24,65 24,35"/>
+  </svg>
+</div>
+
+<!-- ============ hero: scroll-scrubbed film ============ -->
+<div class="hero-track" id="heroTrack">
+  <section class="hero">
+    <div class="stage" id="heroStage">
+      <!-- frame 1, painted immediately; also the fallback if canvas never starts -->
+      <img class="layer" id="heroPoster" src="ezgif-508b692ec4cdf7b9-jpg/ezgif-frame-001.jpg" alt="" fetchpriority="high">
+      <canvas class="layer" id="heroCanvas" aria-hidden="true"></canvas>
+      <div class="shade"></div>
+    </div>
+    <div class="scroll-cue" id="scrollCue">Scroll</div>
+  </section>
+</div>
+
+<!-- ============ the board ============ -->
+<div class="sect-head" id="work">
+  <h2>Everything I've <em>made with AI</em></h2>
+  <span id="boardCount"></span>
+</div>
+
+<div class="rail" id="rail"><div class="rail-inner" id="railInner"></div></div>
+
+<section class="board" id="board"></section>
+
+<!-- lightbox -->
+<div class="lb" id="lb">
+  <button class="lb-close" id="lbClose" aria-label="Close">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+  </button>
+  <button class="lb-nav prev" id="lbPrev" aria-label="Previous">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+  </button>
+  <button class="lb-nav next" id="lbNext" aria-label="Next">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+  </button>
+  <div>
+    <div class="lb-stage" id="lbStage"></div>
+    <div class="lb-meta"><b id="lbTitle"></b><span id="lbTag"></span></div>
+  </div>
+</div>
+
+<!-- ============ contact ============ -->
+<footer id="contact">
+  <h2>Something you want <em>made?</em></h2>
+  <p>New pieces ship constantly. Yours could be next.</p>
+  <a class="contact-btn" href="mailto:kshitij.patel@qure.ai">Let's talk</a>
+</footer>
+<div class="foot-meta">
+  <span>Kshitij — AI Creative</span>
+  <span>Directed with AI · 2026</span>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/lenis@1.1.17/dist/lenis.min.js"></script>
+<script>
+  // ============================================================
+  //  YOUR WORK — add a line per piece. Drop files in assets/.
+  //  type: 'image' | 'video' | 'gif' | 'live'
+  //  ratio: width/height of the asset (used to reserve space, no layout jump)
+  // ============================================================
+  const CATEGORIES = [
+    { id: 'images',  name: 'Images' },
+    { id: 'videos',  name: 'Videos' },
+    { id: 'gifs',    name: 'GIFs' },
+    { id: 'tools',   name: 'Tools' },
+    { id: 'agents',  name: 'Agents' },
+    { id: 'micro',   name: 'Micro animations' },
+    { id: 'play',    name: 'Playgrounds' },
+  ];
+
+  const WORK = [
+    { title: 'Restore a premium',        cat: 'videos', type: 'video', src: 'assets/preview-hero.mp4', poster: 'assets/poster-small.jpg', full: 'assets/hero-graded.mp4', ratio: 16/9 },
+    { title: 'Like button with personality', cat: 'micro', type: 'live', src: 'day-01/index.html', ratio: 16/10 },
+
+    // ---- interactive pieces. All self-contained single files; `live` mounts an
+    //      iframe only when the tile is near the viewport and unmounts after.
+    { title: 'Send a plane',            cat: 'micro', type: 'live', src: 'send-plane/index.html',  ratio: 16/10 },
+    { title: 'Reaction slingshot',      cat: 'micro', type: 'live', src: 'emoji-bar/index.html',   ratio: 3/2   },
+    { title: 'Mercury menu',            cat: 'micro', type: 'live', src: 'goo-menu/index.html',    ratio: 4/5   },
+    { title: 'Argent — a glass botanical', cat: 'play', type: 'live', src: 'glass-bloom/index.html', ratio: 16/10 },
+    { title: 'Sculpture',               cat: 'play',  type: 'live', src: 'envision/index.html',    ratio: 3/2   },
+    { title: 'Lumen',                   cat: 'play',  type: 'live', src: 'lumen2/index.html',      ratio: 16/10 },
+
+    // ---- examples: uncomment and point at your files ----
+    // { title: 'Chrome heart study',   cat: 'images', type: 'image', src: 'assets/chrome-heart.png', ratio: 1 },
+    // { title: 'Liquid metal loop',    cat: 'gifs',   type: 'gif',   src: 'assets/loop.gif',        ratio: 4/5 },
+    // { title: 'Inbox triage agent',   cat: 'agents', type: 'image', src: 'assets/agent.png',      ratio: 3/2 },
+  ];
+
+  // ============ filter rail ============
+  const railInner = document.getElementById('railInner');
+  let activeCat = 'all';
+
+  function buildRail() {
+    const counts = {};
+    WORK.forEach(w => counts[w.cat] = (counts[w.cat] || 0) + 1);
+    const items = [{ id: 'all', name: 'Everything', n: WORK.length }]
+      .concat(CATEGORIES.map(c => ({ id: c.id, name: c.name, n: counts[c.id] || 0 })));
+
+    railInner.innerHTML = '';
+    items.forEach(it => {
+      const b = document.createElement('button');
+      b.className = 'fchip' + (it.id === activeCat ? ' active' : '');
+      b.innerHTML = `${it.name}<i>${it.n}</i>`;
+      b.addEventListener('click', () => {
+        activeCat = it.id;
+        buildRail();
+        renderBoard();
+      });
+      railInner.appendChild(b);
+    });
+  }
+
+  // ============ board ============
+  const board = document.getElementById('board');
+  let visible = [];   // currently rendered items, in order (lightbox uses this)
+
+  // autoplay only what's on screen — keeps many videos smooth
+  const playObserver = new IntersectionObserver(entries => {
+    entries.forEach(e => {
+      const v = e.target;
+      if (e.isIntersecting) { v.play && v.play().catch(() => {}); }
+      else if (v.pause) v.pause();
+    });
+  }, { rootMargin: '200px 0px' });
+
+  const revealObserver = new IntersectionObserver(entries => {
+    entries.forEach(e => {
+      if (e.isIntersecting) { e.target.classList.add('in'); revealObserver.unobserve(e.target); }
+    });
+  }, { rootMargin: '80px 0px' });
+
+  // A live piece is a whole HTML page in an iframe. Mounting a dozen of them at
+  // once means a dozen simultaneous page loads. Mount only what's near the
+  // viewport, and unmount again once it's far away.
+  const liveObserver = new IntersectionObserver(entries => {
+    entries.forEach(e => {
+      const holder = e.target;
+      if (e.isIntersecting) {
+        if (!holder.querySelector('iframe')) {
+          const ifr = document.createElement('iframe');
+          ifr.src = holder.dataset.src;
+          ifr.tabIndex = -1;
+          ifr.setAttribute('aria-hidden', 'true');
+          ifr.title = holder.dataset.title || '';
+          holder.appendChild(ifr);
+          sizeLiveHolders();
+        }
+      } else {
+        const ifr = holder.querySelector('iframe');
+        if (ifr) ifr.remove();
+      }
+    });
+  }, { rootMargin: '400px 0px' });
+
+  function makePin(item, index) {
+    // a real <button>: keyboard-reachable, Enter/Space work, focus ring, and it
+    // announces itself to screen readers. It was a <div> with a click handler,
+    // which is invisible to anyone not using a mouse.
+    const pin = document.createElement('button');
+    pin.className = 'pin';
+    pin.type = 'button';
+    pin.setAttribute('aria-label', 'Open ' + item.title);
+    pin.style.transitionDelay = (Math.min(index, 8) * 45) + 'ms';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'media-wrap';
+    // reserve the space before the asset arrives, so nothing jumps as it loads
+    wrap.style.aspectRatio = item.ratio || 1;
+
+    if (item.type === 'video') {
+      const v = document.createElement('video');
+      v.src = item.src;
+      v.muted = true; v.loop = true; v.playsInline = true; v.preload = 'none';
+      if (item.poster) v.poster = item.poster;
+      v.setAttribute('muted', ''); v.setAttribute('playsinline', '');
+      v.style.aspectRatio = item.ratio || 16/9;
+      wrap.appendChild(v);
+      playObserver.observe(v);
+    } else if (item.type === 'live') {
+      const holder = document.createElement('div');
+      holder.className = 'live-holder';
+      holder.dataset.src = item.src;
+      holder.dataset.title = item.title;
+      if (item.poster) holder.style.backgroundImage = 'url(' + item.poster + ')';
+      wrap.appendChild(holder);
+      liveObserver.observe(holder);
+    } else {
+      const img = document.createElement('img');
+      img.src = item.src;
+      img.alt = item.title;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.style.aspectRatio = item.ratio || 1;
+      wrap.appendChild(img);
+    }
+
+    const cat = CATEGORIES.find(c => c.id === item.cat);
+    const badgeLabel = item.type === 'live' ? 'Live' : item.type;
+    pin.appendChild(wrap);
+    pin.insertAdjacentHTML('beforeend', `
+      <span class="badge${item.type === 'live' ? ' live' : ''}">${badgeLabel}</span>
+      <div class="info">
+        <span class="ptitle">${item.title}</span>
+        <span class="ptag">${cat ? cat.name : ''}</span>
+      </div>`);
+
+    pin.addEventListener('click', () => openLb(index));
+    revealObserver.observe(pin);
+    return pin;
+  }
+
+  function sizeLiveHolders() {
+    document.querySelectorAll('.pin .live-holder').forEach(h => {
+      const w = h.clientWidth;
+      if (!w) return;
+      const s = w / 1280;
+      h.style.height = (800 * s) + 'px';
+      const ifr = h.querySelector('iframe');
+      if (ifr) ifr.style.transform = `scale(${s})`;
+    });
+  }
+
+  // ---------- layout ----------
+  // How many columns at this width. Kept in JS (not just CSS) because the column
+  // assignment below has to know the same number the layout is using.
+  function columnCount() {
+    const w = window.innerWidth;
+    if (w <= 540) return 1;
+    if (w <= 860) return 2;
+    if (w <= 1280) return 3;
+    return 4;
+  }
+
+  function renderBoard() {
+    visible = activeCat === 'all' ? WORK.slice() : WORK.filter(w => w.cat === activeCat);
+    board.innerHTML = '';
+
+    if (!visible.length) {
+      const c = CATEGORIES.find(x => x.id === activeCat);
+      board.innerHTML = `<div class="board-empty"><em>${c ? c.name : 'Nothing'} — coming soon</em>First piece is in the making.</div>`;
+      document.getElementById('boardCount').textContent = '0 pieces';
+      return;
+    }
+
+    const n = columnCount();
+    const cols = [];
+    const heights = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      const d = document.createElement('div');
+      d.className = 'bcol';
+      board.appendChild(d);
+      cols.push(d);
+    }
+
+    // Walk the pieces IN ORDER and drop each into the column that is currently
+    // shortest. Columns stay balanced and order still reads down the page.
+    // Every column is the same width, so relative height is just 1/ratio — no
+    // DOM measurement, no reflow, and it's correct before a single image loads.
+    // the 16px gap is real height too — a column with 5 pieces carries 64px more
+    // gap than one with 1, and ignoring it slowly skews the balance
+    const gapUnit = 16 / (cols[0].clientWidth || 320);
+
+    visible.forEach((item, i) => {
+      let shortest = 0;
+      for (let c = 1; c < n; c++) if (heights[c] < heights[shortest] - 0.0001) shortest = c;
+      cols[shortest].appendChild(makePin(item, i));
+      heights[shortest] += 1 / (item.ratio || 1) + gapUnit;
+    });
+
+    document.getElementById('boardCount').textContent =
+      `${visible.length} piece${visible.length > 1 ? 's' : ''}`;
+    requestAnimationFrame(sizeLiveHolders);
+  }
+
+  // re-run only when the column count actually changes — not on every resize tick
+  let lastCols = columnCount();
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      const n = columnCount();
+      if (n !== lastCols) { lastCols = n; renderBoard(); }
+      else sizeLiveHolders();
+    }, 150);
+  });
+
+  // ============ lightbox ============
+  const lb      = document.getElementById('lb');
+  const lbStage = document.getElementById('lbStage');
+  let lbIndex = -1;
+
+  let lbReturnFocus = null;
+
+  function openLb(i) {
+    lbIndex = i;
+    const item = visible[i];
+    if (!item) return;
+    lbReturnFocus = document.activeElement;      // send focus back where it came from
+    lbStage.innerHTML = '';
+    // only offer prev/next when there is somewhere to go
+    const many = visible.length > 1;
+    document.getElementById('lbPrev').style.display = many ? '' : 'none';
+    document.getElementById('lbNext').style.display = many ? '' : 'none';
+
+    if (item.type === 'video') {
+      const v = document.createElement('video');
+      v.src = item.full || item.src;
+      v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.controls = true;
+      lbStage.appendChild(v);
+    } else if (item.type === 'live') {
+      const ifr = document.createElement('iframe');
+      ifr.src = item.src;
+      ifr.title = item.title;
+      lbStage.appendChild(ifr);
+    } else {
+      const img = document.createElement('img');
+      img.src = item.src; img.alt = item.title;
+      lbStage.appendChild(img);
+    }
+
+    const cat = CATEGORIES.find(c => c.id === item.cat);
+    document.getElementById('lbTitle').textContent = item.title;
+    document.getElementById('lbTag').textContent = cat ? cat.name : '';
+    lb.classList.add('open');
+    // Lenis.stop() only stops Lenis — the native scroll underneath still moves,
+    // so the page crept behind the lightbox. Lock the document too.
+    document.documentElement.style.overflow = 'hidden';
+    if (lenis) lenis.stop();
+    document.getElementById('lbClose').focus({ preventScroll: true });
+  }
+
+  function closeLb() {
+    lb.classList.remove('open');
+    lbStage.innerHTML = '';
+    document.documentElement.style.overflow = '';
+    if (lenis) lenis.start();
+    if (lbReturnFocus && lbReturnFocus.focus) lbReturnFocus.focus({ preventScroll: true });
+    lbReturnFocus = null;
+  }
+  function stepLb(d) {
+    if (!visible.length) return;
+    openLb((lbIndex + d + visible.length) % visible.length);
+  }
+
+  document.getElementById('lbClose').addEventListener('click', closeLb);
+  document.getElementById('lbPrev').addEventListener('click', e => { e.stopPropagation(); stepLb(-1); });
+  document.getElementById('lbNext').addEventListener('click', e => { e.stopPropagation(); stepLb(1); });
+  lb.addEventListener('click', e => { if (e.target === lb) closeLb(); });
+  document.addEventListener('keydown', e => {
+    if (!lb.classList.contains('open')) return;
+    if (e.key === 'Escape') closeLb();
+    if (e.key === 'ArrowRight') stepLb(1);
+    if (e.key === 'ArrowLeft') stepLb(-1);
+  });
+
+  buildRail();
+  renderBoard();
+
+  // ============================================================
+  //  MODE TOGGLE — Manual-skills portfolio <-> AI-directed portfolio
+  //  This site IS the AI side, so the toggle defaults ON.
+  //  Flipping it plays a screen-flash, then navigates to the
+  //  Framer (manual) site. Framer needs the matching embed
+  //  (see FRAMER-TOGGLE-EMBED.html) so the trip works both ways.
+  // ============================================================
+  // fallback only — used if we can't tell where the visitor came from
+  const MANUAL_SITE_URL = 'https://kshitij2uber.framer.website/';
+
+  const modeToggle = document.getElementById('modeToggle');
+  const modeFlash  = document.getElementById('modeFlash');
+
+  // Where should the toggle send people back to?
+  // 1. ?from= passed by the Framer embed  2. the referring site  3. the fallback
+  function resolveManualSite() {
+    try {
+      const q = new URLSearchParams(location.search);
+      const from = q.get('from');
+      if (from && /^https?:\/\//i.test(from)) {
+        sessionStorage.setItem('manualSite', from);
+        return from;
+      }
+      const saved = sessionStorage.getItem('manualSite');
+      if (saved) return saved;
+
+      if (document.referrer) {
+        const r = new URL(document.referrer);
+        if (r.origin !== location.origin) {
+          const ref = r.origin + r.pathname;
+          sessionStorage.setItem('manualSite', ref);
+          return ref;
+        }
+      }
+    } catch (e) {}
+    return MANUAL_SITE_URL;
+  }
+
+  const manualSite = resolveManualSite();
+
+  function withMode(url) {
+    return url + (url.includes('?') ? '&' : '?') + 'mode=manual';
+  }
+
+  if (modeToggle) modeToggle.href = withMode(manualSite);
+
+  // arriving here FROM the manual site: play the matching flash
+  (function entrance() {
+    try {
+      const q = new URLSearchParams(location.search);
+      if (q.get('mode') === 'ai' && modeFlash) {
+        modeFlash.classList.add('opening');
+        history.replaceState(null, '', location.pathname + location.hash);
+      }
+    } catch (e) {}
+  })();
+
+  let navTimer = null;
+  let navigating = false;
+
+  function resetToggle() {
+    navigating = false;
+    clearTimeout(navTimer);
+    if (modeToggle) modeToggle.classList.remove('off');
+    if (modeFlash)  modeFlash.classList.remove('closing', 'opening');
+  }
+
+  if (modeToggle) {
+    modeToggle.addEventListener('click', e => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault();
+      if (navigating) return;              // ignore double taps
+      navigating = true;
+
+      modeToggle.classList.add('off');
+      if (modeFlash) {
+        modeFlash.classList.remove('closing', 'opening');
+        void modeFlash.offsetWidth;        // restart cleanly every time
+        modeFlash.classList.add('closing');
+      }
+      navTimer = setTimeout(() => {
+        window.location.href = withMode(manualSite);
+      }, 400);   // fires the moment the blades seal
+    });
+  }
+
+  // Mobile keeps this page alive in the back/forward cache. When the visitor
+  // returns, wipe the stale state so the toggle works again (and re-flash if
+  // they came back across the divide).
+  window.addEventListener('pageshow', e => {
+    resetToggle();
+    if (e.persisted) {
+      try {
+        const q = new URLSearchParams(location.search);
+        if (q.get('mode') === 'ai' && modeFlash) {
+          void modeFlash.offsetWidth;
+          modeFlash.classList.add('opening');
+        }
+      } catch (err) {}
+    }
+  });
+  window.addEventListener('pagehide', () => clearTimeout(navTimer));
+
+  // ============ smooth scroll (Lenis) ============
+  let lenis = null;
+  if (window.Lenis) {
+    lenis = new Lenis({ lerp: 0.09, smoothWheel: true });
+    function raf(t) { lenis.raf(t); requestAnimationFrame(raf); }
+    requestAnimationFrame(raf);
+    document.querySelectorAll('a[href^="#"]').forEach(a => {
+      a.addEventListener('click', e => {
+        const target = document.querySelector(a.getAttribute('href'));
+        if (target) { e.preventDefault(); lenis.scrollTo(target, { offset: 0 }); }
+      });
+    });
+  }
+
+  // ============================================================
+  //  HERO
+  //
+  //  Why this cannot lag, structurally:
+  //
+  //  Scroll-scrubbing a video means asking the CPU to decode an arbitrary frame
+  //  on demand, every frame, while you drag. That is the one thing video decode
+  //  is worst at — and to make it even survivable the file must be all-intra,
+  //  which is what wrecked the quality-per-byte (a 4-frame GOP measured LARGER
+  //  than all-intra on this footage: it's too temporally noisy for inter-frame
+  //  prediction to help at all).
+  //
+  //  So the film no longer answers to scroll. It plays forward, once, on its own
+  //  clock, at its native 48fps — decoding forward is exactly what the hardware
+  //  decoder is built for, and it never misses. Scroll drives only `transform`
+  //  and `opacity`, which run on the compositor. There is no main-thread work in
+  //  the scroll path at all, so there is nothing left to stutter.
+  //
+  //  The film ends on the book-spine close-up — the payoff of the shot — so it
+  //  plays through and rests there rather than looping back to the wide.
+  // ============================================================
+  const track  = document.getElementById('heroTrack');
+  const canvas = document.getElementById('heroCanvas');
+  const cue    = document.getElementById('scrollCue');
+  const mode   = document.documentElement.dataset.hero || 'full';
+  const ctx    = canvas.getContext('2d', { alpha: false });
+
+  // ---------- the sequence ----------
+  const TOTAL  = 278;                       // ezgif-frame-001 … ezgif-frame-278
+  const DIR    = 'ezgif-508b692ec4cdf7b9-jpg/ezgif-frame-';
+  const src    = n => DIR + String(n).padStart(3, '0') + '.jpg';
+
+  // phones and metered connections take every 4th frame — same shot, a quarter
+  // of the bytes, and touch scrolling is too coarse to notice the difference
+  const STRIDE = mode === 'lite' ? 4 : 1;
+  const list   = [];
+  for (let n = 1; n <= TOTAL; n += STRIDE) list.push(n);
+  const N = list.length;
+
+  const img   = new Array(N);
+  const state = new Uint8Array(N);           // 0 = untouched, 1 = ready, 2 = failed
+  let inFlight = 0, drawn = null, shown = false;
+
+  function fetchFrame(i) {
+    if (i < 0 || i >= N || img[i]) return;
+    const im = new Image();
+    img[i] = im;
+    inFlight++;
+    im.onload = () => {
+      // Decode NOW, off the drawing path, rather than letting drawImage trigger
+      // it mid-scroll. Measured: doing it lazily cost ~111ms median frame time on
+      // the first pass through the sequence; doing it here it never lands in the
+      // scroll path at all. img.decode() is async and off-main-thread in Chrome.
+      const done = () => {
+        state[i] = 1; inFlight--;
+        if (!shown) { shown = true; canvas.classList.add('show'); }
+        pump();
+      };
+      if (im.decode) im.decode().then(done, done); else done();
+    };
+    im.onerror = () => { state[i] = 2; inFlight--; pump(); };
+    im.decoding = 'async';
+    im.src = src(list[i]);
+  }
+
+  // Load order matters more than load speed. A coarse pass first means the scrub
+  // is usable almost immediately — every 16th frame is only ~6% of the bytes —
+  // and each later pass halves the gap until the sequence is complete.
+  const queue = [];
+  for (const stride of [16, 8, 4, 2, 1]) {
+    for (let i = 0; i < N; i += stride) if (!queue.includes(i)) queue.push(i);
+  }
+  let qi = 0;
+  function pump() {
+    while (inFlight < 8 && qi < queue.length) {
+      const i = queue[qi++];
+      if (!img[i]) fetchFrame(i);
+    }
+  }
+
+  // nearest already-decoded neighbour, so scrubbing never shows a blank
+  function nearest(i) {
+    if (state[i] === 1) return img[i];
+    for (let d = 1; d < 48; d++) {
+      if (i - d >= 0 && state[i - d] === 1) return img[i - d];
+      if (i + d < N && state[i + d] === 1) return img[i + d];
+    }
+    return null;
+  }
+
+  // ---------- drawing ----------
+  // drawImage of an already-decoded bitmap is a copy, not a decode. That is the
+  // whole reason this is smooth where video scrubbing was not: `currentTime = x`
+  // is an async seek the decoder cannot service every frame, so the browser drops
+  // them. There is no seek here at all.
+  const DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+
+  function sizeCanvas() {
+    const w = Math.round(canvas.clientWidth * DPR);
+    const h = Math.round(canvas.clientHeight * DPR);
+    if (w && h && (canvas.width !== w || canvas.height !== h)) {
+      canvas.width = w; canvas.height = h;
+      drawn = null;                          // force a repaint at the new size
+    }
+  }
+
+  function paint(im) {
+    if (!im || !im.naturalWidth) return;
+    sizeCanvas();
+    const cw = canvas.width, ch = canvas.height;
+    const s = Math.max(cw / im.naturalWidth, ch / im.naturalHeight);   // cover
+    const dw = im.naturalWidth * s, dh = im.naturalHeight * s;
+    ctx.drawImage(im, (cw - dw) / 2, (ch - dh) / 2, dw, dh);
+    drawn = im;
+  }
+
+  function progress() {
+    const r = track.getBoundingClientRect();
+    const total = r.height - window.innerHeight;
+    if (total <= 0) return 0;
+    return Math.min(Math.max(-r.top / total, 0), 1);
+  }
+
+  let onScreen = true;
+  new IntersectionObserver(
+    es => { onScreen = es[0].isIntersecting; },
+    { rootMargin: '10% 0px' }
+  ).observe(track);
+
+  let wanted = -1;
+  function tick() {
+    if (onScreen) {
+      const i = Math.round(progress() * (N - 1));
+      if (i !== wanted) {
+        wanted = i;
+        // pull the frame you're actually on, and its neighbours, to the front
+        fetchFrame(i); fetchFrame(i + 1); fetchFrame(i - 1);
+      }
+      const im = nearest(wanted);
+      if (im && im !== drawn) paint(im);
+      if (cue) cue.style.opacity = Math.max(0, 1 - progress() * 6).toFixed(3);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  if (mode === 'still') {
+    fetchFrame(0);                            // one frame, no scrubbing
+    window.addEventListener('resize', () => { drawn = null; paint(img[0]); });
+  } else {
+    pump();
+    requestAnimationFrame(tick);
+    window.addEventListener('resize', () => { drawn = null; });
+  }
+</script>
+
+</body>
+</html>
